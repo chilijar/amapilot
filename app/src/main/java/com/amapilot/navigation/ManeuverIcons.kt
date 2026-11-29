@@ -112,16 +112,18 @@ private const val SLIGHT_BRANCH_L_D = "M7.5,9.5 C9.5,11.2 13.2,14.2 14,16"
 private const val SLIGHT_HEAD_L_D =
     "M5.77,7.57 L5.77,13.23 L8.46,10.26 L11.43,7.57 Z"
 
+/** 左转+右转头：Material 箭头剪影（chevron 翼 + 上下倒钩，凹口在 y 9..11——
+ *  [LR_ARM_L_D] 箭杆由此穿过，倒钩在杆两侧形成经典小豁口）。 */
 private const val LR_HEAD_L_D =
     "M6.83,11 L8.42,12.59 L7,14 L3,10 L7,6 L8.41,7.41 L6.83,9 Z"
-
 private const val LR_HEAD_R_D =
     "M17.17,11 L15.58,12.59 L17,14 L21,10 L17,6 L15.59,7.41 L17.17,9 Z"
 
-/** 左转+右转的左臂（stroke 部件，平滑收进主杆）；竖段归共享杆 [SHARED_TRUNK_D]。 */
-private const val LR_ARM_L_D = "M6.83,10 L7,10 C10,10 12,12 12,15"
-
-private const val LR_ARM_R_D = "M17.17,10 L17,10 C14,10 12,12 12,15"
+/** 左转+右转的左/右臂（stroke = **箭杆**）：起点 (6,10) 在头 chevron 体内部、
+ *  水平穿过两倒钩间的凹口（2.2 杆宽盖满凹口 = 箭头成形），再弧线下行深入
+ *  共享杆 [SHARED_TRUNK_D] 顶下；竖段归共享杆。 */
+private const val LR_ARM_L_D = "M6,10 C8.5,10.2 11.3,11.8 12,15.4"
+private const val LR_ARM_R_D = "M18,10 C15.5,10.2 12.7,11.8 12,15.4"
 
 /** 直行杆截短形态（杆止于分岔口 y=15，底段归 [SHARED_TRUNK_D]）：
  *  StraightLeftRight 用，与 ForkLeft 拆 FORK_LEFT_TRUNK 同构。 */
@@ -155,22 +157,25 @@ private const val SLIGHT_LANE_TRUNK_R_D = "M11,12.6 L9,14.4 L9,21 L11,21 Z"
 private const val SLIGHT_LANE_BRANCH_L_D = "M7.5,9.5 C9.5,11.2 13.2,13.6 14,15"
 private const val SLIGHT_LANE_BRANCH_R_D = "M16.5,9.5 C14.5,11.2 10.8,13.6 10,15"
 
-/** 直行+左转头（[LR_HEAD_L_D] 下移 2：分岔口低、体量紧凑不偏上——v12 偏上
- *  的修正；用户定稿头位）。 */
-private const val FORK_HEAD_L_D =
-    "M6.83,13 l1.59,1.59 L7,16 l-4,-4 l4,-4 l1.41,1.41 L6.83,11"
-private const val FORK_HEAD_R_D =
-    "M17.17,13 l-1.59,1.59 L17,16 l4,-4 l-4,-4 l-1.41,1.41 L17.17,11"
+/** 直行+左/右转分支：**官方 Material fork_left/right 分支**（实心 fill：箭头 +
+ *  弧线臂一体，杆从头后缘正中伸出、两侧 flange 豁口对称——2026-11 实车美学
+ *  评审定稿回退：v0.22.1 的"头+stroke 臂"拆分构造杆从头基底出发即扫离，
+ *  凹口裸露+头/臂断口 = "箭头断开"实车反馈根因；拆分方案的五边形/穿凹口
+ *  两轮离线渲染美学评审均不敌官方原版 8.5 vs 5.5~6，直接用官方路径）。 */
+private const val FORK_LEFT_BRANCH_D =
+    "M9.41,15.59 L8,17 L4,13 L8,9 L9.41,10.41 L7.83,12 " +
+        "C9.34,11.67 11.56,12.08 13,13.36 L13,17 " +
+        "C12.27,14.42 9.93,13.53 7.83,14 Z"
 
-/** 直行+左/右转弧线臂（等宽 stroke，用户定稿"原先弧线"形态）：从下移头右端
- *  全宽弧线下行、**末端近垂直深入** trunk 顶下 (13,16)——垂直段盖满杆顶全宽
- *  （分岔口无外露水平段=无平台），弧主体下缘落在杆左缘上方（杆外无悬空碎块）。 */
-private const val FORK_ARM_L_D = "M6.83,12 L7,12 C10.5,12.3 12.5,13.8 13,16"
-private const val FORK_ARM_R_D = "M17.17,12 L17,12 C13.5,12.3 11.5,13.8 11,16"
+private const val FORK_RIGHT_BRANCH_D =
+    "M14.59,15.59 L16,17 L20,13 L16,9 L14.59,10.41 L16.17,12 " +
+        "C14.66,11.67 12.44,12.08 11,13.36 L11,17 " +
+        "C11.73,14.42 14.07,13.53 16.17,14 Z"
 
-/** 直行+左/右转共享杆（平顶 y15，宽 2 同直行杆——无加宽段；垂直臂段盖满顶）。 */
-private const val FORK_TRUNK_L_D = "M12,15 L12,21 L14,21 L14,15 Z"
-private const val FORK_TRUNK_R_D = "M10,15 L10,21 L12,21 L12,15 Z"
+/** fork 车道的共享底杆（[LanePart.dir] = null）：任一方向高亮时一起点亮；
+ *  顶 13.36 = fill 分支的衔接位。 */
+private const val FORK_LEFT_TRUNK_D = "M13,13.36 L13,21 L15,21 L15,13.36 Z"
+private const val FORK_RIGHT_TRUNK_D = "M9,13.36 L9,21 L11,21 L11,13.36 Z"
 
 // ---- 直行+左转+右转：直行箭头 + 左右平滑 Y 臂（臂高 y=13） ----
 
@@ -180,12 +185,10 @@ private const val SLR_HEAD_L_D =
 private const val SLR_HEAD_R_D =
     "M17.17,14 L15.58,15.59 L17,17 L21,13 L17,9 L15.59,10.41 L17.17,12 Z"
 
-/** 左臂：端点深入共享杆内 (12,16)、端切线近垂直——Butt 平头近水平且整体落在
- *  蓝 trunk 区（同色遮盖接缝，消除臂-杆交界的中断感；与 LR 臂端点中点深入
- *  的构造同构，行 4 与行 3 的分岔形态一致）。 */
-private const val SLR_ARM_L_D = "M6.83,13 L7,13 C10,13 11.5,13.5 12,16"
-
-private const val SLR_ARM_R_D = "M17.17,13 L17,13 C14,13 12.5,13.5 12,16"
+/** 左/右臂（stroke = **箭杆**）：起点在头 chevron 体内部、水平穿过倒钩凹口
+ *  （y 12..14）后弧线下行，端点深入共享杆顶下 (12,16.2)、端切线近垂直。 */
+private const val SLR_ARM_L_D = "M6,13 C8.5,13.2 10.8,14 12,16.2"
+private const val SLR_ARM_R_D = "M18,13 C15.5,13.2 13.2,14 12,16.2"
 
 // ---- 左转+左掉头：参考路标结构，Material 曲线 ----
 
@@ -588,26 +591,24 @@ object ManeuverIcons {
     val UTurnRightLane =
         LaneIconSpec("UTurnRightLane", listOf(LanePart(LaneDir.UTURN_RIGHT, UTURN_RIGHT_D)))
 
-    /** 直行 + 左转：下移头 + 等宽弧线臂穿分岔口深入共享杆（弧线换色边界，
-     *  无水平顶——用户定稿 v16）。 */
+    /** 直行 + 左转：官方 Material fork_left 拆分（直行杆右移 2 + fill 分支 +
+     *  共享底杆，便于逐方向着色；分支几何 = 官方原路径，美学评审定稿回退）。 */
     val ForkLeft = LaneIconSpec(
         "ForkLeft",
         listOf(
-            LanePart(LaneDir.STRAIGHT, SLR_STRAIGHT_D, dx = 1f),
-            LanePart(LaneDir.LEFT, FORK_HEAD_L_D),
-            LanePart(LaneDir.LEFT, FORK_ARM_L_D, fill = false, stroke = true),
-            LanePart(null, FORK_TRUNK_L_D)
+            LanePart(LaneDir.STRAIGHT, STRAIGHT_D, dx = 2f),
+            LanePart(LaneDir.LEFT, FORK_LEFT_BRANCH_D),
+            LanePart(null, FORK_LEFT_TRUNK_D)
         )
     )
 
-    /** 直行 + 右转（[ForkLeft] 镜像）。 */
+    /** 直行 + 右转（官方 fork_right 拆分）。 */
     val ForkRight = LaneIconSpec(
         "ForkRight",
         listOf(
-            LanePart(LaneDir.STRAIGHT, SLR_STRAIGHT_D, dx = -1f),
-            LanePart(LaneDir.RIGHT, FORK_HEAD_R_D),
-            LanePart(LaneDir.RIGHT, FORK_ARM_R_D, fill = false, stroke = true),
-            LanePart(null, FORK_TRUNK_R_D)
+            LanePart(LaneDir.STRAIGHT, STRAIGHT_D, dx = -2f),
+            LanePart(LaneDir.RIGHT, FORK_RIGHT_BRANCH_D),
+            LanePart(null, FORK_RIGHT_TRUNK_D)
         )
     )
 
@@ -707,7 +708,6 @@ object ManeuverIcons {
         )
     )
 
-    /** 直行 + 左转 + 右转：直行箭头 + 左右平滑 Y 臂（y=13）。 */
     /** 直行+左+右：中间直行杆在分岔口 (y=15) 截短、底段共享杆化——高亮任一转向时
      *  底杆点亮（路径必经段），与 [LeftRight]/ForkLeft 的主干语义一致。 */
     val StraightLeftRight = LaneIconSpec(
