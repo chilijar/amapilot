@@ -1,5 +1,6 @@
 package com.amapilot.map
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardActions
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,21 +38,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amap.api.services.help.Tip
 
 /**
- * 搜索页：顶部输入框（自动聚焦），下方依次为联想 / 历史 / 结果列表。[onPoiSelected]
- * 选中结果（地图侧打点移视角；选点模式下由调用方存为家/公司）；[banner] 顶部提示条；
- * [resetOnEnter] 复位上一轮状态；[initialQuery] 预填关键词并自动检索。
+ * 搜索页：顶部输入框（自动聚焦），下方依次为联想 / 结果 / 历史 / 我的地点列表。
+ * 首页 = 「我的地点 ›」入口行（二级菜单：家/公司/收藏，对齐车机 CarPlacesScreen
+ * 形态）+ 历史地点；[onPoiSelected] 选中结果（地图侧打点移视角；选点模式下由
+ * 调用方存为家/公司）；[banner] 顶部提示条；[resetOnEnter] 复位上一轮状态；
+ * [initialQuery] 预填关键词并自动检索。
  */
 @Composable
 fun SearchScreen(
@@ -65,9 +73,19 @@ fun SearchScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val focusRequester = remember { FocusRequester() }
+    // 我的地点二级菜单态（首页入口行 → 列表态；输入/检索态自动覆盖，清空回停留页）
+    var showPlaces by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    // 返回栈语义：二级菜单态下，系统返回/顶部返回先关菜单（避免与二级返回
+    // 行为不一致的"误触顶层返回直接退搜索页"陷阱）
+    BackHandler(enabled = showPlaces) { showPlaces = false }
 
     LaunchedEffect(Unit) {
-        if (resetOnEnter) viewModel.begin(initialQuery)
+        if (resetOnEnter) {
+            viewModel.begin(initialQuery)
+            showPlaces = false
+        }
         else focusRequester.requestFocus()
     }
 
@@ -84,7 +102,7 @@ fun SearchScreen(
                 .padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = { if (showPlaces) showPlaces = false else onBack() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
             }
             OutlinedTextField(
@@ -150,6 +168,18 @@ fun SearchScreen(
 
         val tips = state.tips
         val showTips = tips.isNotEmpty() && state.results.isEmpty()
+        // 我的地点选中 = 原平铺收藏行的同一通道（家/公司/收藏均可直达导航）
+        val selectFavorite: (com.amapilot.data.FavoritePlace) -> Unit = { fav ->
+            onPoiSelected(
+                SearchedPoi(
+                    id = fav.id,
+                    name = fav.name,
+                    address = fav.address,
+                    lat = fav.lat,
+                    lng = fav.lng
+                )
+            )
+        }
         when {
             showTips -> LazyColumn(
                 modifier = Modifier.navigationBarsPadding()
@@ -197,29 +227,66 @@ fun SearchScreen(
                     )
                 }
             }
-            else -> LazyColumn(modifier = Modifier.navigationBarsPadding()) {
-                // 已保存的地点（收藏）置于搜索历史上方
-                if (favorites.isNotEmpty()) {
-                    item {
+            // 我的地点二级菜单（首页入口行进入）：家 → 公司 → 普通收藏（对齐车机
+            // CarPlacesScreen 的排序与空态文案）；输入/检索态自动覆盖本视图
+            showPlaces -> LazyColumn(modifier = Modifier.navigationBarsPadding()) {
+                item(key = "places_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { showPlaces = false }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
+                        Text("我的地点", style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+                if (favorites.isEmpty()) {
+                    item(key = "places_empty") {
                         Text(
-                            "已保存的地点",
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            // 图标措辞对齐：收藏按钮 = 心形（Material Favorite），勿写"星标"
+                            "无收藏地点（搜索结果行右侧收藏按钮添加）",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                         )
                     }
-                    items(favorites, key = { "fav_${it.id}" }) { fav ->
-                        FavoriteRow(fav) {
-                            onPoiSelected(
-                                SearchedPoi(
-                                    id = fav.id,
-                                    name = fav.name,
-                                    address = fav.address,
-                                    lat = fav.lat,
-                                    lng = fav.lng
-                                )
-                            )
+                }
+                val home = favorites.firstOrNull {
+                    it.kind == com.amapilot.data.FavoritePlace.Kind.HOME
+                }
+                val work = favorites.firstOrNull {
+                    it.kind == com.amapilot.data.FavoritePlace.Kind.WORK
+                }
+                val normals = favorites.filter {
+                    it.kind == com.amapilot.data.FavoritePlace.Kind.NORMAL
+                }
+                home?.let {
+                    item(key = "fav_${it.id}") { FavoriteRow(it) { selectFavorite(it) } }
+                }
+                work?.let {
+                    item(key = "fav_${it.id}") { FavoriteRow(it) { selectFavorite(it) } }
+                }
+                items(normals, key = { "fav_${it.id}" }) { fav ->
+                    FavoriteRow(fav) { selectFavorite(fav) }
+                }
+            }
+            else -> LazyColumn(modifier = Modifier.navigationBarsPadding()) {
+                // 「我的地点 ›」入口行（二级菜单；原平铺收藏区改为收纳，首页让位给历史）
+                item(key = "places_entry") {
+                    MenuEntryRow(
+                        title = "我的地点",
+                        sub = "家 / 公司 / 收藏",
+                        icon = com.amapilot.ui.theme.GmIcons.Bookmark,
+                        onClick = {
+                            showPlaces = true
+                            // 进菜单即浏览：收起键盘释放焦点（否则空态页被键盘占屏）
+                            focusManager.clearFocus()
+                            keyboard?.hide()
                         }
-                    }
+                    )
                 }
                 if (state.history.isNotEmpty()) {
                     item {
@@ -300,7 +367,8 @@ private fun TipRow(
                     text = sub,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -315,6 +383,49 @@ private fun TipRow(
                 )
             }
         }
+    }
+}
+
+/** 菜单入口行：图标 + 标题/副文本 + 右向箭头（对齐车机 browsable 行形态）。 */
+@Composable
+private fun MenuEntryRow(
+    title: String,
+    sub: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                sub,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline
+            )
+        }
+        Icon(
+            Icons.Default.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.outline
+        )
     }
 }
 
@@ -351,7 +462,8 @@ private fun FavoriteRow(fav: com.amapilot.data.FavoritePlace, onClick: () -> Uni
                     fav.address,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

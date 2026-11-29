@@ -497,4 +497,26 @@ object GmIcons {
             }
         }.build()
     }
+
+    /** 书签（Material bookmark）：「我的地点」等收藏集入口 —— 与结果行的
+     *  心形采集按钮（单条收藏动作）角色互补：书签 = 收纳容器，心 = 采集动作。 */
+    val Bookmark: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Bookmark", defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(17f, 3f)
+                lineTo(7f, 3f)
+                curveTo(5.9f, 3f, 5f, 3.9f, 5f, 5f)
+                verticalLineToRelative(16f)
+                lineTo(12f, 18f)
+                lineTo(19f, 21f)
+                verticalLineTo(5f)
+                curveTo(19f, 3.9f, 18.1f, 3f, 17f, 3f)
+                close()
+            }
+        }.build()
+    }
 }
