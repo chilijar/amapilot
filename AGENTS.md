@@ -417,6 +417,12 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
 - **DHU 2.0 链路引擎覆盖物整层不渲染**（DHU 是 2022 调试工具）：底图/引擎内部路况/
   Compose 叠加层正常，app 添加的 polyline 不显示 → **勿为 DHU 把导航路线迁移 Compose
   自绘**；实车 AA18 路线渲染正常。该链路验证覆盖物类视觉以日志/手机端对照。
+- **DHU 2.0 宿主行程卡恒定深灰**（2026-11 受控实验定论）：宿主渲染的复合行程卡
+  （RoutingInfo+TravelEstimate）在 DHU 上**四种组合全为 RGB(36,38,39)**——day/night
+  配置（控制台命令只改发给应用的 Configuration）× uitheme 皮肤（`~/.android/headunit.ini`
+  写 `uitheme=day` 可让宿主按钮/dock 变浅，行程卡仍深）。自绘层（底图/转向卡/车速环）
+  昼夜切换全部正常。**非 app 缺陷**：宿主 chrome 无任何样式 API，实车 AA18 行程卡随
+  车辆昼夜（日间白卡）。勿据 DHU 观感回退 hostTripCard。
 - 真机位置注入不可行（AMap 融合定位被 Wi-Fi/基站拽回；关 Wi-Fi 断无线 adb）→
   到达/巡航回归走模拟器 `emu geo fix` 或真机实跑。
 - 真机导航中 `selectRouteId` 恒 false；UI 不跟随拒绝（见 NaviSession.selectRoute）。
