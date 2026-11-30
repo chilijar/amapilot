@@ -7,7 +7,7 @@
 
 | 项 | 值 |
 |---|---|
-| AAB 文件 | CI/本地 `./gradlew bundleRelease` 产出（`app/build/outputs/bundle/release/*.aab`） |
+| AAB 文件 | CI/本地 `./gradlew bundlePlay` 产出（`app/build/outputs/bundle/play/app-play.aab`） |
 | Upload 签名 SHA1 | 你本地 keystore 的 SHA1（`keytool -list -v -keystore keystores/release.keystore`） |
 | 高德 Key | 当前架构为零内置 key，用户自持（见下方「高德 Key 与 Play 签名」） |
 | Google 账号 | 用于注册 Play Console 和作为测试员 |
@@ -40,7 +40,7 @@
 2. 点「创建新版本」
 3. 首次会提示签名设置 → **选择「让我选择并管理自己的密钥」或类似选项**
    - ⚠️ 关键决策（见下方「高德 Key 与 Play 签名」）
-4. 上传 `./gradlew bundleRelease` 产出的 AAB
+4. 上传 `./gradlew bundlePlay` 产出的 AAB
 5. 版本名填当前 `versionName`（见 `app/build.gradle.kts`）
 6. 点「保存」→「审核版本」→「开始发布到内部测试」
 
@@ -99,7 +99,7 @@ Play 上传 AAB 时有**两种签名方案**，直接影响高德 Key 是否需�
   - 包名：`com.amapilot`
   - SHA1：Play 应用签名 SHA1
 - 修改 `local.properties` 中的 `AMAP_API_KEY` 为新 Key
-- 重新 `./gradlew bundleRelease` → 重新上传 AAB
+- 重新 `./gradlew bundlePlay` → 重新上传 AAB
 - ⚠️ 建议同时保留原 Key（绑定你的 upload SHA1），这样本地侧载和 Play 版都能用
 
 ---
@@ -145,4 +145,26 @@ A: 高德 Key 绑定的 SHA1 与运行时不匹配（方案 B 场景）。确认
 A: 确认安装来源为 Play（`adb shell dumpsys package com.amapilot | grep installer`），然后强停 Android Auto + 重启手机重试。
 
 **Q: 以后更新版本？**
-A: 修改版本号 → `./gradlew bundleRelease` → 上传新 AAB → 测试员在 Play 商店直接更新。
+A: 修改版本号 → `./gradlew bundlePlay` → 上传新 AAB → 测试员在 Play 商店直接更新。
+
+## 更新体积与 Play 差分（2026-11 起）
+
+app 用**两个发布变体**区分 so 交付形态（高德 SDK so 原始 ~93MB）：
+
+| 变体 | 产物 | so 形态 | 用途 |
+|---|---|---|---|
+| `release`（`assembleRelease`） | APK | 压缩 + 提取式，~80MB | GitHub Release 附件 / 侧载 |
+| `play`（`bundlePlay`） | AAB | manifest `extractNativeLibs=false` → Play 设备 APK 未压缩 mmap | Play 上传 |
+| `debug`（`assembleDebug`） | APK | 压缩 + 提取式 | 模拟器转译链 workaround |
+
+- Play 的 file-by-file 差分补丁只对未压缩文件高效；上传 play AAB 后 SDK so 字节
+  不变，测试员更新时几乎不重新下载这部分——等效「只更新代码」。此前每次全量
+  ~80MB 的主因就是压缩 so 无法逐文件 patch。
+- 代价：**Play 渠道首次安装下载变大**（so 未压缩传输，~135MB）。
+- AAB 文件内部 so 仍是压缩的（省上传带宽）；Play 端按 manifest 的
+  `extractNativeLibs=false` 重新生成未压缩设备 APK（bundletool 本地已验证）。
+- ⚠️ **Play 上传只能用 `bundlePlay` 的 AAB**：`bundleRelease` 产出的 AAB 带
+  `extractNativeLibs=true`，会让 Play 设备 APK 恢复压缩 so，差分优化失效。
+
+保持差分收益：高德 SDK 版本不动（md5 pin）、少升 AGP/Gradle/Kotlin（工具链变化重排
+全部 dex = 触发一次大更新）、资源尽量增量式增删。

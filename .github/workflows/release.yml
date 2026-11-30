@@ -44,11 +44,14 @@ jobs:
         # 注意：不注入 AMAP_API_KEY——Release 产物零内置 key（key 架构 B：
         # 用户在高德开放平台自申请自持，直接与高德缔约；本地构建仍可经
         # local.properties 注入）。构建时 manifestPlaceholders 兜底空串，构建不受影响
+        # AAB 走 play 变体（so 未压缩交付，Play 差分更新生效，见 docs/PLAY_UPLOAD_GUIDE.md；
+        # 勿用 bundleRelease——其 AAB 的 extractNativeLibs=true 会让 Play 设备 APK
+        # 恢复压缩 so，差分失效）；GitHub APK 走 release 变体（so 压缩，~80MB）
         env:
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease bundleRelease
+        run: ./gradlew assembleRelease bundlePlay
 
       - name: Extract version
         if: startsWith(github.ref, 'refs/tags/')
@@ -64,7 +67,7 @@ jobs:
         run: |
           VERSION="${{ steps.ver.outputs.version }}${{ steps.verm.outputs.version }}"
           mv app/build/outputs/apk/release/app-release.apk "amapilot-${VERSION}-arm64.apk"
-          mv app/build/outputs/bundle/release/app-release.aab "amapilot-${VERSION}-release.aab"
+          mv app/build/outputs/bundle/play/app-play.aab "amapilot-${VERSION}-release.aab"
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')

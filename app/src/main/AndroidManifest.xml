@@ -14,10 +14,13 @@
     <!-- PlaceListMapTemplate/MapTemplate 等地图类模板必需（宿主校验，缺失即 SecurityException 崩溃） -->
     <uses-permission android:name="androidx.car.app.MAP_TEMPLATES" />
 
+    <!-- so 提取/压缩开关：buildType placeholder 注入（debug/release=true 压缩+提取式，
+         前者是模拟器转译链依赖；play=false 未压缩 mmap，Play 差分更新生效，见
+         app/build.gradle.kts buildTypes 注释） -->
     <application
         android:name=".AmapilotApp"
         android:allowBackup="true"
-        android:extractNativeLibs="true"
+        android:extractNativeLibs="${extractNativeLibs}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"

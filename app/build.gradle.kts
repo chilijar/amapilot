@@ -67,6 +67,26 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // GitHub/侧载渠道 APK：so 压缩 + 提取式（包体 ~80MB）。
+            // Play 上传勿用本变体的 AAB（manifest=true 会让 Play 设备 APK 恢复
+            // 压缩 so，差分更新失效）——Play 走 `play` 变体（bundlePlay）
+            manifestPlaceholders["extractNativeLibs"] = "true"
+        }
+        create("play") {
+            // Play 商店专用变体：bundlePlay 出 AAB（initWith 继承 release
+            // 全部构建配置，仅 so 交付形态不同）——manifest extractNativeLibs
+            // =false，Play 端生成的设备 APK so 未压缩（STORED + 系统 mmap）。
+            // Play 的 file-by-file 差分补丁只对未压缩文件高效，SDK so 字节
+            // 不变时更新流量趋近于零（等效「只更新代码」；此前全量 ~80MB
+            // 更新的主因即压缩 so 无法逐文件 patch）；代价 = 首次下载增大
+            // （so 压缩 38MB → 原始 ~93MB 传输）
+            initWith(getByName("release"))
+            manifestPlaceholders["extractNativeLibs"] = "false"
+        }
+        debug {
+            // 模拟器 workaround 勿动（AGENTS.md「ABI 说明」三件套之一）：
+            // so 压缩 + 提取式（PM 解压 arm64 库到磁盘，x86_64 转译链依赖）
+            manifestPlaceholders["extractNativeLibs"] = "true"
         }
     }
     // 统一签名：debug/release 共用同一 keystore（方案 B）
@@ -85,9 +105,10 @@ android {
         compose = true
     }
     packaging {
-        jniLibs {
-            useLegacyPackaging = true
-        }
+        // jniLibs.useLegacyPackaging 刻意不设（AGP 全局 DSL，无法按变体分流，
+        // 混合构建 assembleDebug+assembleRelease 会把 debug 也带成未压缩、破坏
+        // 模拟器提取式加载）。so 压缩/提取行为改由各 buildType 的
+        // manifestPlaceholders["extractNativeLibs"] 驱动，见 buildTypes 注释。
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
