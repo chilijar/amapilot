@@ -66,4 +66,34 @@ object AutoZoom {
             else -> current + diff.coerceIn(-step, step)
         }
     }
+
+    /** 跟随态俯仰基准（度；0=正上俯视）。车机主屏与仪表屏共用。 */
+    const val TILT = 70f
+
+    /** 临近机动的上抬目标俯仰角（度）。 */
+    const val TILT_NEAR_MANEUVER = 55f
+
+    /** 俯仰上抬速度门（km/h）：高于此保持 [TILT] 贴地。 */
+    const val TILT_LIFT_MAX_KMH = 30f
+
+    /** 临近机动的俯仰上抬：低速接近转向点上抬看路口。坡道与机动拉近**同带**
+     *  （[MANEUVER_START_M] 起坡、[MANEUVER_FULL_M] 满格）；速度门之上或无机动
+     *  （巡航传 [Float.MAX_VALUE]）恒 [base]。车机主屏消费（仪表屏 2026-12 定稿
+     *  正上 2D 跟随，不消费俯仰曲线）。 */
+    fun maneuverLiftTilt(
+        speedKmh: Float,
+        maneuverRemainMeters: Float,
+        base: Float = TILT,
+    ): Float {
+        if (speedKmh >= TILT_LIFT_MAX_KMH ||
+            !maneuverRemainMeters.isFinite() ||
+            maneuverRemainMeters >= MANEUVER_START_M
+        ) {
+            return base
+        }
+        val ramp = ((MANEUVER_START_M - maneuverRemainMeters) /
+            (MANEUVER_START_M - MANEUVER_FULL_M)).coerceIn(0f, 1f)
+        val target = kotlin.math.min(base, TILT_NEAR_MANEUVER)
+        return base - (base - target) * ramp
+    }
 }

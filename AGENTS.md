@@ -593,7 +593,9 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   仪表板屏仅地图瓦片 + 路线；Play 审核项，勿为"仪表上看车道"破例）。
 - **渲染**（`ClusterMapDisplay`）：复用主屏的 VD + Presentation 通道挂**第二块** MapView（主屏
   Presentation 本就是独立 MapView，进程内三块 MapView：手机 MapHolder / 车机 / 仪表）。只画
-  地图 + 路线主线 + 终点图钉 + 车箭头，2Hz 跟随（`AutoZoom` 同源，俯仰 55°，取景中心
+  地图 + 路线主线 + 终点图钉 + 车箭头，2Hz 跟随（`AutoZoom` 同源再整体回退 1.5 级 =
+  更宽上下文；**俯仰恒 0 正上 2D 跟随**——2026-12 定稿：箭头 billboard 无贴地透视
+  诉求，小屏一瞥 2D 上下文最实用，沿革 55°→70° 拉齐→正上；取景中心
   `setPointToCenter(0.5w, 0.62h)`），无路况/灰线/选路层/Compose 叠加层。
   **视觉密度自适应缩放 `clusterViewScale`**（2026-11）：宿主给 app 的可用区常是仪表板面板
   子区域（小到 400px），引擎底图字号只随 VD density 渲染 → 小画布上 POI 字占宽 ~9.5%

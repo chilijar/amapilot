@@ -42,8 +42,14 @@ private const val TAG = "ClusterMapDisplay"
 private val ROUTE_COLOR = 0xFF1A73E8.toInt()
 private const val ROUTE_WIDTH_DP = 13f
 
-/** 仪表屏俯仰：比主屏（70°）更平，小屏上看得到更多前方路网。 */
-private const val CLUSTER_TILT = 55f
+/** 仪表屏俯仰恒 0（正上俯视 2D 跟随，2026-12 用户定稿）：箭头是 billboard
+ *  （[updateArrow]，无贴地透视诉求），小屏一瞥 2D 上下文比 3D 透视更实用
+ *  （沿革：55° → 70° 拉齐主屏 → 定稿正上）。 */
+private const val CLUSTER_TILT = 0f
+
+/** 跟随 zoom 相对 [AutoZoom] 目标的整体回退（级）：正上 2D 一瞥要更宽上下文
+ *  （viewScale 已让同 zoom 视野翻倍，再退一级半）。 */
+private const val CLUSTER_ZOOM_BACK = 1.5f
 
 /** 空闲态缩放（导航/巡航走 [AutoZoom]）。 */
 private const val IDLE_ZOOM = 16f
@@ -410,7 +416,9 @@ class ClusterMapPresentation(outerContext: Context, display: android.view.Displa
         } else {
             Float.MAX_VALUE
         }
-        val target = if (navi || cruise) AutoZoom.target(speedKmh, maneuverRemain) else IDLE_ZOOM
+        // 目标整体回退一级半：正上 2D 一瞥要更宽的上下文
+        val target = (if (navi || cruise) AutoZoom.target(speedKmh, maneuverRemain) else IDLE_ZOOM) -
+            CLUSTER_ZOOM_BACK
         val zoom = AutoZoom.approach(map.cameraPosition.zoom, target)
         diag(navi, cruise, map, fix, loc != null)
         map.moveCamera(

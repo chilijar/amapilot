@@ -72,4 +72,30 @@ class AutoZoomTest {
         assertEquals(15.0f, AutoZoom.approach(15.2f, 12.5f), 1e-3f)  // 差 2.7 仍步进
         assertEquals(16.6f, AutoZoom.approach(13.0f, 16.6f), 1e-3f)  // 差 3.6 吸附直达目标
     }
+
+    @Test
+    fun tiltStaysAtBaseOutsideManeuverWindow() {
+        // 巡航/无机动（MAX_VALUE）、远机动、速度门之上：恒基准 70°
+        assertEquals(70f, AutoZoom.maneuverLiftTilt(0f, Float.MAX_VALUE), 1e-3f)
+        assertEquals(70f, AutoZoom.maneuverLiftTilt(80f, 50f), 1e-3f)
+        assertEquals(70f, AutoZoom.maneuverLiftTilt(10f, 600f), 1e-3f)
+    }
+
+    @Test
+    fun tiltLiftsNearManeuverAtLowSpeed() {
+        // 500→100m 线性上抬到 55°（与机动拉近同带）
+        assertEquals(70f, AutoZoom.maneuverLiftTilt(10f, 500f), 1e-3f)
+        val mid = AutoZoom.maneuverLiftTilt(10f, 300f)
+        assertEquals(55f, AutoZoom.maneuverLiftTilt(10f, 100f), 1e-3f)
+        assertEquals(55f, AutoZoom.maneuverLiftTilt(0f, 5f), 1e-3f)
+        assertTrue("坡道单调", 55f < mid && mid < 70f)
+        assertEquals("300m 处半坡", 62.5f, mid, 0.01f)
+    }
+
+    @Test
+    fun tiltRampRespectsCustomBase() {
+        // 主屏 amapilot_car_tilt 覆盖作 base：低于 55 的 base 不被抬高
+        assertEquals(45f, AutoZoom.maneuverLiftTilt(10f, 100f, 45f), 1e-3f)
+        assertEquals(45f, AutoZoom.maneuverLiftTilt(80f, 50f, 45f), 1e-3f)
+    }
 }

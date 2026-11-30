@@ -31,16 +31,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
-/** 临近机动上抬的低速门（km/h）：低于此且进入机动坡道带时俯仰回抬。 */
-private const val TILT_LIFT_MAX_KMH = 30f
-
-/** 临近机动的上抬目标俯仰角（度）。 */
-private const val TILT_NEAR_MANEUVER = 55f
-
-/** 车机地图 3D 跟随俯仰角（度；0=正上俯视）。低速临近转向点时经
- *  [maneuverLiftTilt] 上抬；实机可 amapilot_car_tilt（30..70）实时调，10s 缓存。 */
-private const val CAR_TILT = 70f
-
 /** 相机前推偏移（**屏幕像素恒定**）：车位置固定在屏高 ~62% 处；必须按缩放级别
  *  换算成米，否则低速放大时会把箭头推出屏幕底边。 */
 private const val CAR_AHEAD_SCREEN_PX = 48.0
@@ -1612,8 +1602,10 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         } else {
             (cam.bearing + db.coerceIn(-BEARING_STEP, BEARING_STEP) + 360f) % 360f
         }
-        // 俯仰：amapilot_car_tilt 基准 + 低速临近机动的坡道上抬（见 maneuverLiftTilt）
-        val tilt = if (northUp) 0f else maneuverLiftTilt(speedKmh, maneuverRemainMeters)
+        // 俯仰：amapilot_car_tilt 基准 + 低速临近机动的坡道上抬（单一来源 AutoZoom.maneuverLiftTilt，
+        // 仪表屏同曲线拉齐）
+        val tilt = if (northUp) 0f else
+            com.amapilot.navigation.AutoZoom.maneuverLiftTilt(speedKmh, maneuverRemainMeters, carTilt())
         if (kotlin.math.abs(b - lastLoggedBearing) > 8f ||
             kotlin.math.abs(zoom - lastLoggedZoom) > 0.4f ||
             kotlin.math.abs(tilt - lastLoggedTilt) > 1f
@@ -2387,7 +2379,8 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     private var tiltOverrideCache = -1f
     private var tiltCheckedAt = 0L
 
-    /** 当前生效的 3D 俯仰角（amapilot_car_tilt 覆盖 > CAR_TILT 默认）。 */
+    /** 当前生效的 3D 俯仰角（amapilot_car_tilt 覆盖 > [com.amapilot.navigation.AutoZoom.TILT] 默认）。
+     *  覆盖作为 [com.amapilot.navigation.AutoZoom.maneuverLiftTilt] 的 base 注入。 */
     private fun carTilt(): Float {
         val now = android.os.SystemClock.elapsedRealtime()
         if (tiltOverrideCache < 0f || now - tiltCheckedAt > 10_000L) {
@@ -2396,29 +2389,10 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
                 val v = android.provider.Settings.Global.getInt(
                     context.contentResolver, "amapilot_car_tilt", 0
                 )
-                if (v in 30..70) v.toFloat() else CAR_TILT
-            }.getOrDefault(CAR_TILT)
+                if (v in 30..70) v.toFloat() else com.amapilot.navigation.AutoZoom.TILT
+            }.getOrDefault(com.amapilot.navigation.AutoZoom.TILT)
         }
         return tiltOverrideCache
-    }
-
-    /** 临近机动的俯仰上抬：低速接近转向点上抬看路口。坡道与 AutoZoom 机动拉近**同带**
-     *  （500m 起坡、100m 满格）；速度门 [TILT_LIFT_MAX_KMH] 之上保持贴地。 */
-    private fun maneuverLiftTilt(speedKmh: Float, maneuverRemainMeters: Float): Float {
-        val base = carTilt()
-        if (speedKmh >= TILT_LIFT_MAX_KMH ||
-            !maneuverRemainMeters.isFinite() ||
-            maneuverRemainMeters >= com.amapilot.navigation.AutoZoom.MANEUVER_START_M
-        ) {
-            return base
-        }
-        val ramp = (
-            (com.amapilot.navigation.AutoZoom.MANEUVER_START_M - maneuverRemainMeters) /
-                (com.amapilot.navigation.AutoZoom.MANEUVER_START_M -
-                    com.amapilot.navigation.AutoZoom.MANEUVER_FULL_M)
-            ).coerceIn(0f, 1f)
-        val target = kotlin.math.min(base, TILT_NEAR_MANEUVER)
-        return base - (base - target) * ramp
     }
 
     /** 当前 UI 态下左侧**常驻**覆盖物列的宽度（含边距）：导航态 = 转向卡列；巡航车速环
