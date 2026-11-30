@@ -41,6 +41,7 @@ app/src/main/java/com/amapilot/
 │   ├── CruiseScreen.kt     # 巡航屏（3D 视角/电子眼卡/车速环）
 │   ├── CruiseMode.kt       # 自动进入巡航判定
 │   ├── LaneDirections.kt   # 车道方向/高亮解析
+│   ├── ManeuverTypes.kt    # AMap IconType/车道 → AA Maneuver/Lane 映射（updateTrip 用）
 │   ├── ManeuverIcons.kt    # 机动/车道图标
 │   └── NavigationIcons.kt
 ├── data/
@@ -66,12 +67,15 @@ app/src/main/java/com/amapilot/
 │   ├── CarSettingsScreen.kt # 设置半屏
 │   ├── CarSearchScreen.kt  # 宿主 SearchTemplate 搜索屏
 │   ├── CarSearchRelay.kt   # 手机输入 → 车机搜索中继
+│   ├── TripPusher.kt       # 仪表盘/HUD 行程推送（updateTrip：Trip 构建 + 内容变化节流，进程级单例）
+│   ├── ClusterNavigationSession.kt # 仪表板屏会话/屏（Cluster Display API：裸 NavigationTemplate）
+│   ├── ClusterMapDisplay.kt # 仪表板屏自绘管线（第二 VD + 第二 MapView：地图/路线/车箭头）
 │   └── HostDispatchHealer.kt # 宿主双 bind 自愈
 ├── share/
 │   ├── ShareReceiveActivity.kt / AmapShareResolver.kt / CoordConverter.kt
 └── ui/
     ├── MainActivity.kt     # 隐私→权限→key→地图/搜索/TBT 页面切换
-    ├── components/         # LaneRow、SpeedRing（手机+车机共用）、PrivacyPolicyDialog、GmComponents
+    ├── components/         # LaneRow、LaneBarBitmap（lanesImage 位图）、SpeedRing（手机+车机共用）、PrivacyPolicyDialog、GmComponents
     └── theme/              # Material3 主题（GmIcons/Motion/Shape/Type/Color）
 ```
 
@@ -309,8 +313,9 @@ app/src/main/java/com/amapilot/
 
 ```bash
 # x86_64 AVD，Google ARM 转译跑 arm64 应用
+# -writable-system 必带：AA 17.9 priv-app 装在 /product overlay，缺它重启即回到 stub
 sg kvm -c "$HOME/android-sdk/emulator/emulator -avd amapilot_test \
-  -no-window -no-audio -gpu swiftshader_indirect -no-snapshot -no-boot-anim"
+  -writable-system -no-window -no-audio -gpu swiftshader_indirect -no-snapshot -no-boot-anim"
 ```
 
 - adb：`export PATH=$HOME/android-sdk/platform-tools:$PATH`
@@ -451,8 +456,22 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
 - **`screenshot <file>`** 直接输出 800x480 PNG（配合 PNG 探针可自主验证车机 UI）。
 - **stdout 块缓冲**：重定向到文件看不到回显 → `script -qfc "..." /dev/null < fifo > log`
   伪终端包装（行缓冲 + `[E]:` 可见）。
-- 投影输入楔死（所有 tap 静默但 TLS/VD 活着）→ 重建整链；规则：back 只在已知 pushed
-  屏点一次，点后等 ≥8s。
+- 投影输入楔死（所有 tap/dpad 静默但 TLS/VD 活着）→ 重建整链；规则：back 只在已知 pushed
+  屏点一次，点后等 ≥8s。**诱因实证**：AA `:projection` 进程被 ANR 杀重启（负载尖峰期
+  `TemplateNavigationService` START 超时）后 DHU 不重连就输入全哑；force-stop AA → 重拉
+  server → 重启 DHU 即恢复。`pkill -f` 清旧进程时**勿与启动命令写在同一条 shell**（命令行含
+  目标字符串会杀掉自己），用 `^script -qfc`/`^sh -c` 锚定或 `pkill -x`。
+- **仪表板模拟**：`DHU_CLUSTER=1 scripts/dhu-connect.sh`（= `-c scripts/dhu-cluster.ini`，
+  `instrumentcluster = true`）→ 多出 "Instrument cluster" 窗口（600x600，与主窗部分重叠：
+  主窗用控制台 `screenshot`，仪表窗用 `xwininfo -root -tree` 取 id + `xwd -id` 抓）。DHU
+  2.0 二进制含 `InstrumentClusterCallbacks`（nextTurn/nextTurnDistance/state），窗口为
+  **纯文本调试风格**：`maneuver: <TYPE>(-1 -1)` / `step road name:` / `cue:` / `time to
+  step:` / `eta:` + 手机状态两行；不渲染距离、车道图形、图标；CJK 字体缺字（「辅」「东」「线」
+  显 tofu，非 app 问题）。富仪表板屏（app 自绘）= `DHU_CLUSTER_DISPLAY=1 DHU_BIN=<2.1 路径>
+  scripts/dhu-connect.sh`（追加 `-c dhu-cluster-display.ini`，需 DHU 2.1+，见「仪表板屏自绘」）。
+- AA 虚拟显示存在时 `uiautomator dump` 报 `null root node` → 手机侧定位用
+  `adb exec-out screencap -p` + vision。负载 >15 时 system_server ANR 弹窗**双层叠加**
+  （"Process system isn't responding"），此时输入也不分发，等负载回落再点 Wait(540,1297)。
 - AA17 车机屏 y400-480 = 宿主底部 dock（非应用区）；应用 Surface = y0-400（VD 800x400）。
 - 地图右下缩放胶囊/定位钮/指南针/比例尺 = **高德 MapView 自带控件**（非 AA）：`uiSettings`
   里 `isZoomControlsEnabled/isMyLocationButtonEnabled/isCompassEnabled/isScaleControlsEnabled
@@ -492,6 +511,89 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   置 `surfaceReceived=true`（会停掉 10s 重注册）→ 保持 false 逼宿主销毁重建（防僵尸黑屏）。
 - **Presentation 离屏只 onPause 不 onDestroy**（共享 MapView 单例，dismiss 时 destroy
   会让下一个 Presentation 拿死引擎 = 黑屏）；新 Presentation 须同步 rendering 暂停态。
+
+## 仪表盘/HUD 行程推送（updateTrip）
+
+- **通道 = `NavigationManager.updateTrip(Trip)`**（`auto/TripPusher.kt`，**进程级单例**，自带
+  250ms 节拍；主屏 `NavigationScreen` init 挂载/销毁摘除）。官方契约：数据"可渲染在仪表板
+  屏幕/平视显示器/悬浮导航条"，**车端是否显示取决于车辆能力**（可能什么都不显示，宿主静默
+  接收，app 无感）。车道**结构化 + 位图同发**（与 Google Maps 同策略）：`Step.addLane(Lane)`
+  是仪表盘/HUD 的**主要**消费形态（javadoc 原话），`setLanesImage` 位图是富显示优先形态；
+  硬约束"设图必须配 addLane"（`Step.build` 抛）天然满足。位图 = `ui/components/LaneBarBitmap.kt`
+  `renderLaneBarBitmap`：判定/配色/字形与主屏 `LaneRow` 像素级同源（`laneCellKind` /
+  `resolvedParts` 抽成共用纯函数；Compose ImageVector 脱离组合树不可渲染，用 Android Canvas
+  重画，含 `PathNode → android.graphics.Path` 迷你转换），500×74dp 建议框、固定 2x 渲染、
+  透明底，debug 包落盘 `cacheDir/lanes-image.png` 供 adb 取证。
+- **仅 `navigationStarted…navigationEnded` 之间有效**（否则宿主丢弃；客户端按 manager 实例
+  记账，失败不记账 + 2s 退避）；途中重算发
+  `Trip.Builder.setLoading(true)`——**加载态下挂 step 抛 IllegalArgumentException**。源 =
+  `NaviSession.recalculating`：`recalculate()`（导航进行中）+ 引擎
+  `onReCalculateRouteForYaw/ForTrafficJam` 置位，算路回调（IntArray 与 `AMapCalcRouteResult`
+  两套重载都收）清零，20s 超时兜底（Handler 懒取：单例初始化勿触 Looper，纯 JVM 单测会加载）。
+- **节流 = 内容变化才推**（机动/道路/车道结构化内容含高亮/昼夜/取整距离·时间档：>10km
+  按公里、>1km 百米、>200m 50m、以下 10m）。模拟导航车速快 ≈ 1 次/秒，真车 60km/h ≈ 3s 一次。
+  车道位图只在键变化时重渲染。
+- **AMap → AA 映射**（`navigation/ManeuverTypes.kt`）：`carManeuverType` IconType →
+  `Maneuver.TYPE_*`（未知类型部分车整条跳过，NONE/DEFAULT/步行类返回 null 走 cue 兜底）；
+  环岛用 `ROUNDABOUT_ENTER/EXIT_CCW`——**`ENTER_AND_EXIT_*` 强制出口序号**（缺省抛），
+  AMap 无出口数（`AMapExitDirectionInfo` 只有高速出口名）。`carLanesOf` = `laneDirsOf` +
+  `resolveLaneHighlight` 同源（车道条/结构化车道高亮语义永远一致），公交/潮汐/可变/空位以
+  `SHAPE_UNKNOWN` 占位保车道数。`carManeuverCue` = cue 兜底：手机卡片对 MERGE 等机动刻意
+  只出图标不出文字，但仪表盘/HUD 没有我们的图标（实证：DHU 仪表窗 `cue:` 行仅兜底后出现）。
+- 终点名 `NaviSession.destinationName` 经 `CarRouteStarter.start(…, name)` /
+  `openPreNavSelect(…, destName)` / `TbtScreen(destinationName)` / MapScreen
+  `onStartNavigation` 第 4 参透传；DHU 不显示 Destination，部分真车显示。
+- **验证路径**：车机搜索首页历史行 → 多路线 push 选路屏 → 点推荐行 `commitPreNav`；或手机
+  `am start -a VIEW -d "androidamap://poi?sourceApplication=x&p=ID,lat,lng,name"` →
+  ShareReceiveActivity「设为目的地」(540,1168)——车机已连接时多路线会 push 选路屏等车机
+  点击，**近距离单路线直接 start**。手机 UI 在车机连接态被 `CarConnectedScreen` 挡住，搜索页
+  不可用。到达后的 `navigationEnded` 在模拟器验不到（已知问题 #11 卡 3m），用宿主行程卡 ✕
+  (62,344) 走 `onStopNavigation` 验证。DHU 仪表窗实测：`MERGE_RIGHT` / 路名 / `cue:` /
+  `time to step` / `eta` 与主屏行程卡同源一致。
+- **DHU "Instrument cluster" 窗口永远不显示车道**：它是文本调试面板，二进制里全部格式串只有
+  `maneuver: %s(%d %d)` / `cue: %s` / `step road name: %s`（+ time/eta/手机状态），没有任何
+  lane 字段——收到车道数据也不画，换 Google Maps 一样。车道确实在发：DHU 二进制含
+  `gal.NavigationLane(.LaneDirection)` 等 GAL 协议消息（手机→车机侧），日志 `lanes=N +img`
+  可证；本地能"看到"车道的只有主屏车道条与落盘的 `lanes-image.png`。HUD 是否画路口车道
+  方向只有真车能答（判据：同车 Google Maps 的 HUD 有没有车道箭头）。
+
+## 仪表板屏自绘（Cluster Display API）
+
+- **是什么**：全液晶仪表盘（TFT 屏）的第二块显示屏，宿主单独 bind 会话 + 单独派发 Surface，
+  我们自绘地图。与 HUD 无关（HUD 只吃 updateTrip 元数据）；车没有仪表屏时宿主根本不建会话。
+- **声明与分流**：manifest CarAppService intent-filter 加 `androidx.car.app.category.FEATURE_CLUSTER`；
+  `NavigationCarAppService.onCreateSession(SessionInfo)` 按 `displayType == DISPLAY_TYPE_CLUSTER`
+  分流到 `ClusterNavigationSession`（主屏 → `NavigationSession`）。两套会话各有独立 CarContext/
+  ScreenManager/binder。
+- **仪表会话 = 纯渲染会话，不得触碰导航所有权**：不调 `navigationStarted/Ended`、不注册
+  `NavigationManagerCallback`、不挂 TripPusher。**实证（AA 17.9 + DHU 2.1）**：仪表会话镜像
+  调用 `navigationStarted()` 后，宿主在两会话都 started 的 ~1.3s 后向仪表会话下发
+  `onStopNavigation`，导航被停（单击/无输入均复现）；去掉镜像后导航稳定跑 6 分钟+。导航所有权
+  与推送只由主屏会话持有（官方"标准协议"：app 调一次 navigationStarted，仪表屏跟随）。
+- **模板**：仪表板屏仅支持 NavigationTemplate 且无输入；NavigationTemplate 强制非空
+  ActionStrip → 挂标准非交互 `Action.APP_ICON` 占位。不挂 RoutingInfo/行程卡（质量规范 NF-9：
+  仪表板屏仅地图瓦片 + 路线；Play 审核项，勿为"仪表上看车道"破例）。
+- **渲染**（`ClusterMapDisplay`）：复用主屏的 VD + Presentation 通道挂**第二块** MapView（主屏
+  Presentation 本就是独立 MapView，进程内三块 MapView：手机 MapHolder / 车机 / 仪表）。只画
+  地图 + 路线主线 + 终点图钉 + 车箭头，2Hz 跟随（`AutoZoom` 同源，俯仰 55°，取景中心
+  `setPointToCenter(0.5w, 0.62h)`），无 MAP_VIEW_SCALE/路况/灰线/选路层/Compose 叠加层。
+  车箭头用 **billboard**（`setFlat(false)`，屏幕角 = 航向 − cameraBearing）：贴地 flat marker
+  在导航态（加路线 polyline 后）不出帧（DHU 2.1 实证，ASCII 像素图核对），billboard 空闲态/
+  导航态均可见。渲染暂停规则同主屏
+  （`CarMapControl.pauseCarRendering` 同时暂停两块）。Surface 热换走 `VD.setSurface`，离屏
+  绝不 onDestroy。诊断：`ClusterMapDisplay: follow:` 每 5s 一条（车位源/相机/箭头状态）。
+- **DHU 2.1 验证**：`sdkmanager --sdk_root=<独立目录> --channel=1 "extras;google;auto"`（2.0
+  没有 `displaytype`，本机装在 `~/tmp/dhu21-sdk`）；启动追加 `-c scripts/dhu-cluster-display.ini`
+  （= 样例 `config/cluster.ini` 的 `[display:cluster]`，可与 `instrumentcluster` 元数据窗同开）
+  → 三个窗口：主屏 800×480、`[cluster]` 仪表板屏 400×400（样例 Margin 裁切所致；左下角黑块 +
+  宿主 ✕ 是宿主件）、元数据仪表窗 600×600。`[cluster]` 窗用 `xwininfo -root -tree` 取 id +
+  `xwd -id` 抓（主窗用控制台 `screenshot`）。实测：两屏瓦片都慢（模拟器 EGL ~500ms/帧，
+  等 1–2 分钟），导航态地图 + 路线 + billboard 车箭头正常（ASCII 像素图核对）；宿主首页为
+  **分屏态**（app 在左半 x<476，右半媒体卡），点 (755,45) 会落在媒体卡上。
+- **模拟器负载**：两块 MapView + AA 编码两路视频 → 客户机 loadavg 15~55、`pm install` 可能
+  `Broken pipe`、system_server ANR 弹窗双层叠加甚至被压死重启（DeadSystem，所有 app 被杀）。
+  对策：仪表屏 MapView **不**走模拟器的连续渲染对策（相机 2Hz 在动，按需重绘足够）；手机
+  预启动后按 HOME 让手机地图暂停；一切操作等负载回落再做。
 
 ## 车机地图自绘（VirtualDisplay 方案）
 
