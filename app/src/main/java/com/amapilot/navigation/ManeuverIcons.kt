@@ -30,6 +30,37 @@ class LanePart(
  * 其余=inactive，共享主干随任一高亮方向；集合含全部分支 = 整箭头高亮）。
  */
 class LaneIconSpec(val name: String, val parts: List<LanePart>) {
+
+    /**
+     * 绘制层序与配色（Compose [build] 与 Android Canvas 位图渲染
+     * [com.amapilot.ui.components.renderLaneBarBitmap] 的**单一来源**）：非active →
+     * active → 共享主干最上（两方向都"踩"到的底端主杆高亮）；stroke 臂**后画**坐在
+     * fill 杆上（衔接连续）。排序稳定，同层保持原序。
+     */
+    fun resolvedParts(
+        active: Set<LaneDir>,
+        accent: Color,
+        inactive: Color,
+    ): List<Pair<LanePart, Color>> {
+        val used = active.isNotEmpty() && parts.any { it.dir != null && it.dir in active }
+        return parts.sortedBy { p ->
+            when {
+                p.dir == null -> 2
+                p.dir != null && p.dir in active -> 1
+                else -> 0
+            }
+        }.map { p ->
+            p to when {
+                p.dir == null -> if (used) accent else inactive
+                p.dir != null && p.dir in active -> accent
+                else -> inactive
+            }
+        }
+    }
+
+    /** 图标部件描边宽（viewport 24 单位）：对齐 fill 剪影的 2/24 杆（+0.2 补 stroke 中心线抗锯齿损耗）。 */
+    fun strokeWidthOf(part: LanePart): Float = if (part.stroke) 2.2f else 0f
+
     fun build(active: Set<LaneDir>, accent: Color, inactive: Color): ImageVector =
         ImageVector.Builder(
             name = name,
@@ -38,21 +69,7 @@ class LaneIconSpec(val name: String, val parts: List<LanePart>) {
             viewportWidth = 24f,
             viewportHeight = 24f
         ).apply {
-            // 层序：非active → active → 共享主干最上（两方向都"踩"到的底端主杆高亮）；
-            // stroke 臂**后画**坐在 fill 杆上（衔接连续），杆宽 2.2 对齐剪影 2/24 杆
-            val used = active.isNotEmpty() && parts.any { it.dir != null && it.dir in active }
-            parts.sortedBy { p ->
-                when {
-                    p.dir == null -> 2
-                    p.dir != null && p.dir in active -> 1
-                    else -> 0
-                }
-            }.forEach { p ->
-                val color = when {
-                    p.dir == null -> if (used) accent else inactive
-                    p.dir != null && p.dir in active -> accent
-                    else -> inactive
-                }
+            resolvedParts(active, accent, inactive).forEach { (p, color) ->
                 group(
                     name = p.d.take(12),
                     scaleX = if (p.mirror) -1f else 1f,
@@ -62,9 +79,7 @@ class LaneIconSpec(val name: String, val parts: List<LanePart>) {
                         pathData = PathParser().parsePathString(p.d).toNodes(),
                         fill = if (p.fill) SolidColor(color) else null,
                         stroke = if (p.stroke) SolidColor(color) else null,
-                        // 杆宽对齐 fill 剪影的 2/24 杆（+0.2 补 stroke 中心线的
-                        // 抗锯齿视觉损耗），多向箭头内两种部件粗细一致
-                        strokeLineWidth = if (p.stroke) 2.2f else 0f,
+                        strokeLineWidth = strokeWidthOf(p),
                         strokeLineCap = StrokeCap.Butt,
                         strokeLineJoin = StrokeJoin.Round
                     )

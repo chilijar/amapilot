@@ -105,6 +105,9 @@ data class NaviRouteOption(
 /** 到达后展示到达态并自动返回巡航的延迟。 */
 private const val ARRIVED_CRUISE_DELAY_MS = 2000L
 
+/** 途中重算标志的自动清零兜底（引擎算路回调丢失时不至于永久加载态）。 */
+private const val RECALC_TIMEOUT_MS = 20_000L
+
 object NaviSession {
 
     /** 车道面板显示门槛（米）：距 maneuver 过远不展示（引擎提前数公里推匝道车道易误导）。 */
@@ -188,6 +191,23 @@ object NaviSession {
 
     var destination: LatLng? = null
         private set
+
+    /** 终点展示名（仪表盘/HUD 行程推送用；空=未知）。 */
+    var destinationName: String = ""
+        private set
+
+    /**
+     * 途中重算进行中（途经点/换路/偏航/路况重算触发，算路回调清零）；车机
+     * 行程推送据此发加载态（官方约定：途中重算不走 navigationEnded/Started）。
+     * 引擎回调丢失兜底：置位 20s 后自动清零。
+     */
+    private val _recalculating = MutableStateFlow(false)
+    val recalculating: StateFlow<Boolean> = _recalculating
+    /** 懒取：单例初始化不触碰 Looper（纯 JVM 单测会加载本对象）。 */
+    private val mainHandler: android.os.Handler by lazy {
+        android.os.Handler(android.os.Looper.getMainLooper())
+    }
+    private val recalcTimeout = Runnable { setRecalculating(false) }
 
     /** 导航类型（EMULATOR / GPS）。 */
     private var emulatorNavi = false
@@ -278,13 +298,15 @@ object NaviSession {
      * @param destination 终点坐标（重算使用）
      * @param initialPathId 指定初始路线（`selectRouteId` 仅导航开始前生效）
      * @param waypoints 途经点（按加入顺序，策略重算沿用）
+     * @param destinationName 终点展示名（车机仪表盘/HUD 行程用；空=未知）
      */
     fun start(
         context: Context,
         emulator: Boolean,
         destination: LatLng? = null,
         initialPathId: Int? = null,
-        waypoints: List<NaviWaypoint> = emptyList()
+        waypoints: List<NaviWaypoint> = emptyList(),
+        destinationName: String = ""
     ) {
         // 重入守卫：导航中再次 start（换目的地）先收旧会话，否则引擎忽略 startNavi
         if (this.navi != null) stop()
@@ -292,6 +314,7 @@ object NaviSession {
         this.navi = navi
         _active.value = true
         this.destination = destination
+        this.destinationName = destinationName
         this.emulatorNavi = emulator
         appContext = context.applicationContext
         this._waypoints.value = waypoints
@@ -514,6 +537,8 @@ object NaviSession {
             "recalculate from=${cur.latitude},${cur.longitude} dest=${dest.latitude}," +
                 "${dest.longitude} waypoints=${waypoints.value.size} strategy=${_strategy.value}"
         )
+        // 导航进行中的重算 → 行程加载态（算路回调清零）
+        if (naviRunning) setRecalculating(true)
         // 4 参重载实际语义 (from, to, wayPoints, strategy)
         navi.calculateDriveRoute(
             listOf(from),
@@ -552,6 +577,8 @@ object NaviSession {
         _selectedPathId.value = null
         selectedInternalId = 0L
         destination = null
+        destinationName = ""
+        setRecalculating(false)
         VoiceSpeaker.shutdown()
         GuidanceController.reset()
         InternalRoadMute.reset()
@@ -582,6 +609,7 @@ object NaviSession {
                     "NaviSession",
                     "calculateRouteSuccess ids=${ids.toList()} selected=${_selectedPathId.value}"
                 )
+                setRecalculating(false)
                 if (ids.isNotEmpty() && ids.first() != _selectedPathId.value) {
                     _selectedPathId.value = ids.first()
                 }
@@ -603,6 +631,7 @@ object NaviSession {
 
             override fun onCalculateRouteFailure(error: Int) {
                 android.util.Log.w("NaviSession", "calculateRouteFailure error=$error")
+                setRecalculating(false)
                 // 悬空态（active 但引擎未起）算路失败 → 收会话退出幽灵导航；
                 // 导航中重算失败 running=true 不受影响
                 if (_active.value && !naviRunning) {
@@ -610,6 +639,26 @@ object NaviSession {
                         android.util.Log.w("NaviSession", "stop after calc failure failed", it)
                     }
                 }
+            }
+
+            // 结果对象重载（同事件另一签名）：仅清重算标志，数据处理走 IntArray 重载
+            override fun onCalculateRouteSuccess(result: com.amap.api.navi.model.AMapCalcRouteResult?) {
+                setRecalculating(false)
+            }
+
+            override fun onCalculateRouteFailure(result: com.amap.api.navi.model.AMapCalcRouteResult?) {
+                setRecalculating(false)
+            }
+
+            // 引擎自发重算（偏航 / 路况）：行程转加载态，算路回调清零
+            override fun onReCalculateRouteForYaw() {
+                android.util.Log.i("NaviSession", "engine recalc: yaw")
+                setRecalculating(true)
+            }
+
+            override fun onReCalculateRouteForTrafficJam() {
+                android.util.Log.i("NaviSession", "engine recalc: traffic")
+                setRecalculating(true)
             }
 
             override fun onNaviInfoUpdate(info: NaviInfo) {
@@ -763,6 +812,13 @@ object NaviSession {
         }
         listener = l
         navi.addAMapNaviListener(l)
+    }
+
+    /** 重算标志置位：每次置位重新挂 20s 超时兜底（连续重算顺延），清零时摘除。 */
+    private fun setRecalculating(on: Boolean) {
+        mainHandler.removeCallbacks(recalcTimeout)
+        _recalculating.value = on
+        if (on) mainHandler.postDelayed(recalcTimeout, RECALC_TIMEOUT_MS)
     }
 
     /** 当前 step 内剩余 link 数（link 边界≈路口）；取不到时 1。 */

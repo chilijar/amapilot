@@ -102,6 +102,22 @@ private fun LaneRowSeparator(color: Color, height: Dp, dashed: Boolean = false) 
     }
 }
 
+/** 车道单元格类别（[LaneRow] 与位图渲染 [renderLaneBarBitmap] 共用的单一判定）。 */
+internal enum class LaneCellKind { BUS, TIDAL, VARIABLE, EMPTY, ARROWS }
+
+/** 判定顺序即 [LaneRowCell] 的分支顺序：公交/潮汐/可变用 Material 字形，空位占位，其余复合箭头。 */
+internal fun laneCellKind(cell: NaviSession.LaneCell): LaneCellKind {
+    val a = cell.actions
+    return when {
+        a.contains(LaneAction.LANE_ACTION_BUS) -> LaneCellKind.BUS
+        a.contains(LaneAction.LANE_ACTION_TIDAL) -> LaneCellKind.TIDAL
+        a.contains(LaneAction.LANE_ACTION_VARIABLE) -> LaneCellKind.VARIABLE
+        a.contains(LaneAction.LANE_ACTION_EMPTY) || a.contains(LaneAction.LANE_ACTION_NULL) ->
+            LaneCellKind.EMPTY
+        else -> LaneCellKind.ARROWS
+    }
+}
+
 /** 单车道单元格：特殊车道（公交/潮汐/可变）用 Material 字形（非推荐 = [inactive]）；
  *  空车道占位；普通车道复合字形按 [active] 逐方向着色。 */
 @Composable
@@ -113,21 +129,18 @@ private fun LaneRowCell(
     accent: Color,
     inactive: Color,
 ) {
-    val actions = cell.actions.toIntArray()
     val iconMod = Modifier.size(iconSize)
     val specialTint = if (cell.recommended) accent else inactive
-    when {
-        actions.contains(LaneAction.LANE_ACTION_BUS) ->
+    when (laneCellKind(cell)) {
+        LaneCellKind.BUS ->
             Icon(imageVector = GmIcons.Bus, contentDescription = null, modifier = iconMod, tint = specialTint)
-        actions.contains(LaneAction.LANE_ACTION_TIDAL) ->
+        LaneCellKind.TIDAL ->
             Icon(imageVector = GmIcons.SwapVert, contentDescription = null, modifier = iconMod, tint = specialTint)
-        actions.contains(LaneAction.LANE_ACTION_VARIABLE) ->
+        LaneCellKind.VARIABLE ->
             Icon(imageVector = GmIcons.AutoRenew, contentDescription = null, modifier = iconMod, tint = specialTint)
-        actions.contains(LaneAction.LANE_ACTION_EMPTY) ||
-            actions.contains(LaneAction.LANE_ACTION_NULL) ->
-            Spacer(iconMod)
-        else -> {
-            val spec = laneSpecOf(laneDirsOf(actions), slight)
+        LaneCellKind.EMPTY -> Spacer(iconMod)
+        LaneCellKind.ARROWS -> {
+            val spec = laneSpecOf(laneDirsOf(cell.actions.toIntArray()), slight)
             val icon = remember(spec, active, accent, inactive) {
                 spec.build(active, accent, inactive)
             }

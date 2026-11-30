@@ -294,13 +294,18 @@ object CarMapControl {
     /** 预导航选路的目标点（commitPreNav 发起导航用）。 */
     @Volatile var preNavDest: com.amap.api.maps.model.LatLng? = null
 
+    /** 预导航选路的目标点展示名（随 [preNavDest] 同步置/清；null=未知）。 */
+    @Volatile var preNavDestName: String? = null
+
     /** 导航前选路：复用选路侧栏渲染/命中；行点击以对应路线 start（selectRouteId 仅导航前生效）。 */
     fun openPreNavSelect(
         rows: List<RouteSelOption>,
         dest: com.amap.api.maps.model.LatLng,
         paths: Map<Int, List<LatLng>> = emptyMap(),
+        destName: String? = null,
     ) {
         preNavDest = dest
+        preNavDestName = destName
         preNavSelectMode = true
         routeSelect.value = rows
         // 备选线 + 序号徽标上图。select 早于地图就绪时 enterRouteSelect 会早退，
@@ -466,6 +471,7 @@ object CarMapControl {
         }
         preNavSelectMode = false
         preNavDest = null
+        preNavDestName = null
         routeSelect.value = null
         selPaths = emptyMap()
         selSelectedId = null
@@ -978,10 +984,10 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         return rows
     }
 
-    /** 从气泡栏行发起导航（巡航中先退出巡航）。 */
-    fun startNavigationFromRow(lat: Double, lng: Double) {
+    /** 从气泡栏行发起导航（巡航中先退出巡航）；[name] = 终点展示名（null=未知）。 */
+    fun startNavigationFromRow(lat: Double, lng: Double, name: String? = null) {
         if (lat == 0.0 && lng == 0.0) return
-        CarRouteStarter.start(context, com.amap.api.maps.model.LatLng(lat, lng))
+        CarRouteStarter.start(context, com.amap.api.maps.model.LatLng(lat, lng), name)
         searchExpandedState.value = false
         CarSearchRelay.reset()
     }

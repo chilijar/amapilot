@@ -16,6 +16,7 @@ ADB="$SDK/platform-tools/adb"
 DHU_DIR="$SDK/extras/google/auto"
 DHU="$DHU_DIR/desktop-head-unit"
 FAKETIME_SO="$(dirname "$0")/../build/dhu-faketime.so"
+CLUSTER_INI="$(dirname "$0")/dhu-cluster.ini"
 AA_APK="$(ls "$HOME"/Downloads/com.google.android.projection.gearhead_8.1.626424-*.apk 2>/dev/null | head -1)"
 GH=com.google.android.projection.gearhead
 
@@ -86,11 +87,17 @@ sleep 2
 #    b. faketime.so 把 DHU 进程时间拨回 2022 —— 手机端 GAL 开发证书 2023-03-22 过期
 #    c. -i hybrid 开 rotary/dpad 控制器通道 —— 默认 touch 模式静默丢弃 dpad 命令
 #       （旋钮模拟失效根因，见 AGENTS.md「旋钮/dpad 注入」）
+#    d. DHU_CLUSTER=1 追加 dhu-cluster.ini：开仪表板模拟窗口（验证 updateTrip 推送）
+DHU_ARGS=(-a -i hybrid)
+if [ "${DHU_CLUSTER:-0}" = "1" ]; then
+    [ -f "$CLUSTER_INI" ] || { echo "缺 $CLUSTER_INI"; exit 1; }
+    DHU_ARGS+=(-c "$CLUSTER_INI")
+fi
 if [ -f "$FAKETIME_SO" ]; then
     echo "启动 DHU（faketime + stdin 保持 + hybrid 输入模式）……窗口将出现在当前 X 会话"
-    sleep 100000 | LD_PRELOAD="$FAKETIME_SO" "$DHU" -a -i hybrid
+    sleep 100000 | LD_PRELOAD="$FAKETIME_SO" "$DHU" "${DHU_ARGS[@]}"
 else
     echo "提示: 未找到 $FAKETIME_SO（gcc -shared -fPIC -o build/dhu-faketime.so scripts/dhu-faketime.c）"
     echo "      无 faketime 时 DHU 将在 TLS 握手处报 auth failure (-24)"
-    sleep 100000 | "$DHU" -a -i hybrid
+    sleep 100000 | "$DHU" "${DHU_ARGS[@]}"
 fi

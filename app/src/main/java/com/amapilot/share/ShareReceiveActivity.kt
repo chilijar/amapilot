@@ -203,7 +203,7 @@ class ShareReceiveActivity : ComponentActivity() {
                             Button(onClick = {
                                 recordHistory(target.name, latLng)
                                 com.amapilot.auto.CarRouteStarter.start(
-                                    applicationContext, latLng
+                                    applicationContext, latLng, target.name
                                 )
                                 finish()
                             }) { Text("设为目的地") }

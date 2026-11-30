@@ -82,6 +82,7 @@ import kotlinx.coroutines.launch
  * @param destination 终点坐标（途经点/策略重算用）
  * @param initialPathId 地图页选中的路线 ID（导航开始前选中）
  * @param waypoints 途经点（策略重算沿用）
+ * @param destinationName 终点展示名（车机仪表盘/HUD 行程用；空=未知）
  * @param onExit 手动退出（调用方保留路线会话）
  * @param onArrived 到达终点自动退出（调用方清空路线会话）
  */
@@ -91,6 +92,7 @@ fun TbtScreen(
     destination: LatLng? = null,
     initialPathId: Int? = null,
     waypoints: List<NaviWaypoint> = emptyList(),
+    destinationName: String = "",
     isNight: Boolean = false,
     onExit: () -> Unit,
     onArrived: () -> Unit = {}
@@ -107,7 +109,7 @@ fun TbtScreen(
     DisposableEffect(Unit) {
         // 续导接手：导航已在进行（车机断开回手）时不重启（重启=重算+进度归零）
         if (!NaviSession.isActive) {
-            NaviSession.start(context, emulator, destination, initialPathId, waypoints)
+            NaviSession.start(context, emulator, destination, initialPathId, waypoints, destinationName)
         }
         onDispose {
             // 移交车机：车机接管时仅让出显示，导航继续（同进程共享 NaviSession）。

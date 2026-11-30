@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -99,6 +100,12 @@ private val DayPalette = CarPalette(
     badgeBg = 0xF2FFFFFF.toInt(),
     badgeText = 0xFF1F232B.toInt(),
 )
+
+/** 车道条位图配色（与叠加层车道行同值）：accent + 昼夜 laneGray；未派发时维持夜间观感。 */
+internal fun laneBarColorsArgb(): Pair<Int, Int> {
+    val p = if (CarMapControl.resolvedNight.value ?: true) NightPalette else DayPalette
+    return CarAccent.toArgb() to p.laneGray.toArgb()
+}
 
 /** 叠加层配色解析：与底图同源（[CarMapControl.resolvedNight]）；未派发时维持
  *  夜间观感（车机连接前不闪白）。 */

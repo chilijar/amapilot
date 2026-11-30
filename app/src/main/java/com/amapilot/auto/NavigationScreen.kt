@@ -51,6 +51,11 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
     /** 高德自绘地图管线（VirtualDisplay：宿主 Surface 为虚拟屏合成目标）。 */
     private val carMap = CarMapDisplay(carContext)
 
+    /** 本会话的导航 manager（started/ended 同步 + 行程推送挂载）。 */
+    private val navManager: androidx.car.app.navigation.NavigationManager by lazy {
+        carContext.getCarService(androidx.car.app.navigation.NavigationManager::class.java)
+    }
+
     private val surfaceCallback = object : SurfaceCallback {
         override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
             android.util.Log.i("CarMapDisplay", "onSurfaceAvailable ${surfaceContainer.width}x${surfaceContainer.height} dpi=${surfaceContainer.dpi} hasSurface=${surfaceContainer.surface != null}")
@@ -160,6 +165,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                     }
                 }
             }
+            // 仪表盘/HUD 行程推送（updateTrip）由进程级 TripPusher 自带节拍驱动（init 挂载）
             val active = navi || cruise
             // 宿主行程卡 = 模板快照：导航中每 5s 低频重发让快照跟随 state
             // （更密会反复重播宿主入场动画）
@@ -359,7 +365,8 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                 // 发起导航不立即关屏：「算路中…」pill 作反馈；不 reset 中继（保留结果复用）
                 CarRouteStarter.start(
                     carContext,
-                    com.amap.api.maps.model.LatLng(row.lat, row.lng)
+                    com.amap.api.maps.model.LatLng(row.lat, row.lng),
+                    row.title
                 )
             }
         }
@@ -396,11 +403,14 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                     }
                 }
             )
+        // 仪表盘/HUD 行程推送：挂载本会话 manager（进程级节拍，内容变化才推）
+        TripPusher.attach(carContext, navManager)
         // 到达 → 巡航调度已收敛到 NaviSession.scheduleArrivalCruise（单一所有者）
         lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
             override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) {
                 handler.removeCallbacks(ticker)
                 carMap.stop()
+                TripPusher.detach(navManager)
                 scope.cancel()
                 HostDispatchHealer.reset()
                 CarMapControl.onOpenRouteSelect = null
@@ -479,17 +489,6 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
             .setTripText(androidx.car.app.model.CarText.create(s.currentRoad))
             .build()
     }
-
-    /** 宿主 Distance：≥1km 一位小数公里档，否则米档。 */
-    private fun hostDistance(m: Int): androidx.car.app.model.Distance =
-        if (m >= 1000) {
-            androidx.car.app.model.Distance.create(
-                Math.round(m / 100.0) / 10.0,
-                androidx.car.app.model.Distance.UNIT_KILOMETERS_P1
-            )
-        } else {
-            androidx.car.app.model.Distance.create(m.toDouble(), androidx.car.app.model.Distance.UNIT_METERS)
-        }
 
     /** 顶栏：导航态 = 按功能独立图标钮 [选路][途经点][改目的地][设置]（旋钮焦点环
      *  直达，宿主 4 动作硬上限；取消走宿主卡 ✕）；空闲/巡航 = 搜索钮

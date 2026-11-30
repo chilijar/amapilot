@@ -204,6 +204,7 @@ class MainActivity : ComponentActivity() {
                 var favorites by remember { mutableStateOf(favRepo.load()) }
                 var navigating by remember { mutableStateOf(false) }
                 var navigateDest by remember { mutableStateOf<com.amap.api.maps.model.LatLng?>(null) }
+                var navigateDestName by remember { mutableStateOf("") }
                 var navigatePathId by remember { mutableStateOf<Int?>(null) }
                 var navigateWaypoints by remember {
                     mutableStateOf<List<com.amapilot.navigation.NaviWaypoint>>(emptyList())
@@ -222,6 +223,7 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.runtime.LaunchedEffect(naviActive) {
                     if (naviActive && !navigating) {
                         navigateDest = com.amapilot.navigation.NaviSession.destination
+                        navigateDestName = com.amapilot.navigation.NaviSession.destinationName
                         navigateWaypoints = com.amapilot.navigation.NaviSession.waypoints.value
                         navigating = true
                     }
@@ -420,6 +422,7 @@ class MainActivity : ComponentActivity() {
                             navigating -> TbtScreen(
                                 emulator = com.amapilot.auto.CarRouteStarter.naviEmulatorMode(appContext),
                                 destination = navigateDest,
+                                destinationName = navigateDestName,
                                 initialPathId = navigatePathId,
                                 waypoints = navigateWaypoints,
                                 isNight = isNight,
@@ -476,8 +479,9 @@ class MainActivity : ComponentActivity() {
                                         showSearch = true
                                     },
                                     onLocationChanged = { myLocation = it },
-                                    onStartNavigation = { dest, pathId, wps ->
+                                    onStartNavigation = { dest, pathId, wps, destName ->
                                         navigateDest = dest
+                                        navigateDestName = destName
                                         navigatePathId = pathId
                                         navigateWaypoints = wps
                                         navigating = true
@@ -580,6 +584,7 @@ class MainActivity : ComponentActivity() {
                                             if (cruising) {
                                                 // 巡航中选定目的地：直接转入导航
                                                 navigateDest = com.amap.api.maps.model.LatLng(poi.lat, poi.lng)
+                                                navigateDestName = poi.name
                                                 cruising = false
                                                 navigating = true
                                             } else {

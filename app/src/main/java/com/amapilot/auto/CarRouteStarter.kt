@@ -20,7 +20,11 @@ object CarRouteStarter {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var appContext: Context? = null
 
-    fun start(context: Context, dest: LatLng) {
+    /**
+     * @param dest 终点坐标
+     * @param name 终点展示名（仪表盘/HUD 行程用；null=未知）
+     */
+    fun start(context: Context, dest: LatLng, name: String? = null) {
         appContext = context.applicationContext
         if (CruiseSession.isActive) CruiseSession.stop()
         // 重导航必须先整体收掉旧会话：引擎导航中会吞掉 calculateDriveRoute 回调
@@ -53,7 +57,7 @@ object CarRouteStarter {
                 }
                 if (CarMapControl.onOpenRouteSelect != null) {
                     CarMapControl.openPreNavSelect(
-                        rows, dest, routes.associate { it.pathId to it.points }
+                        rows, dest, routes.associate { it.pathId to it.points }, name
                     )
                     Log.i("CarRouteStarter", "pre-nav select: ${rows.size} routes")
                 } else {
@@ -63,13 +67,15 @@ object CarRouteStarter {
                         "phone fallback: auto-commit recommended route ${routes[0].pathId}"
                     )
                     NaviSession.start(
-                        context, naviEmulatorMode(context), dest, initialPathId = routes[0].pathId
+                        context, naviEmulatorMode(context), dest, initialPathId = routes[0].pathId,
+                        destinationName = name.orEmpty()
                     )
                 }
             } else {
                 NaviSession.start(
                     context, naviEmulatorMode(context), dest,
-                    initialPathId = routes?.firstOrNull()?.pathId
+                    initialPathId = routes?.firstOrNull()?.pathId,
+                    destinationName = name.orEmpty()
                 )
             }
         }
@@ -79,12 +85,17 @@ object CarRouteStarter {
     fun commitPreNav(pathId: Int) {
         val ctx = appContext ?: return
         val dest = CarMapControl.preNavDest ?: return
+        val name = CarMapControl.preNavDestName
         CarMapControl.preNavSelectMode = false
         CarMapControl.preNavDest = null
+        CarMapControl.preNavDestName = null
         CarMapControl.routeSelect.value = null
         Log.i("CarRouteStarter", "commitPreNav pathId=$pathId")
         // 单击定稿：行点击 = start + 关屏回跟随/转向卡
-        NaviSession.start(ctx, naviEmulatorMode(ctx), dest, initialPathId = pathId)
+        NaviSession.start(
+            ctx, naviEmulatorMode(ctx), dest, initialPathId = pathId,
+            destinationName = name.orEmpty()
+        )
     }
 
     private fun formatDist(m: Int): String =

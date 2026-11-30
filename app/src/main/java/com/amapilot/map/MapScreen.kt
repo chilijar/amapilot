@@ -152,7 +152,7 @@ fun MapScreen(
     onStopsChange: (List<RouteStop>) -> Unit = {},
     onSearchClick: () -> Unit = {},
     onLocationChanged: (LatLng) -> Unit = {},
-    onStartNavigation: (LatLng?, Int?, List<com.amapilot.navigation.NaviWaypoint>) -> Unit = { _, _, _ -> },
+    onStartNavigation: (LatLng?, Int?, List<com.amapilot.navigation.NaviWaypoint>, String) -> Unit = { _, _, _, _ -> },
     onClearSelection: () -> Unit = {},
     onAutoCruise: () -> Unit = {},
     showZoomControls: Boolean = false,
@@ -850,7 +850,8 @@ fun MapScreen(
                                     onStartNavigation(
                                         resolved.last(),
                                         routes.getOrNull(selectedRoute)?.pathId,
-                                        wps
+                                        wps,
+                                        stops.last().displayName()
                                     )
                                 }
                             },
