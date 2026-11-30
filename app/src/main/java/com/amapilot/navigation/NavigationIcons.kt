@@ -105,11 +105,12 @@ private const val PLACE_PATH_DATA =
     "M12,2C8.13,2 5,5.13 5,9c0,5.25 7,13 7,13s7,-7.75 7,-13c0,-3.87 -3.13,-7 -7,-7z" +
         "M12,11.5c-1.38,0 -2.5,-1.12 -2.5,-2.5s1.12,-2.5 2.5,-2.5 2.5,1.12 2.5,2.5 -1.12,2.5 -2.5,2.5z"
 
-/** 终点/搜索结果图钉：官方 Material place 水滴形（红底白孔 + 白描边，Google Maps 同款）。 */
-fun pinDescriptor(context: Context): BitmapDescriptor {
+/** 终点/搜索结果图钉：官方 Material place 水滴形（红底白孔 + 白描边，Google Maps 同款）。
+ *  [sizeScale] 供缩放补偿链（如仪表屏 [clusterViewScale] 的 ×1/scale）放大位图。 */
+fun pinDescriptor(context: Context, sizeScale: Float = 1f): BitmapDescriptor {
     val density = context.resources.displayMetrics.density
-    val w = (32 * density).toInt().coerceAtLeast(32)
-    val h = (44 * density).toInt().coerceAtLeast(44)
+    val w = (32 * density * sizeScale).toInt().coerceAtLeast(32)
+    val h = (44 * density * sizeScale).toInt().coerceAtLeast(44)
     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     // place 内容占 viewport x[5,19] y[2,22]（14x20，居中），缩放填充画布留 8% 边距

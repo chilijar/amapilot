@@ -36,8 +36,10 @@ import kotlinx.coroutines.launch
 
 private const val TAG = "ClusterMapDisplay"
 
-/** 路线主线色（与主屏 [ROUTE_COLOR] 同值；主屏常量是文件私有）。 */
-private val ROUTE_COLOR = android.graphics.Color.rgb(0x1A, 0x73, 0xE8)
+/** 路线主线色（与主屏 [ROUTE_COLOR] 同值；主屏常量是文件私有）。
+ *  纯字面量而非 [android.graphics.Color.rgb]：文件级初始化器会在 JVM 单测加载时执行，
+ *  Color.* 无桩抛异常（见 ClusterMapDisplayTest）。 */
+private val ROUTE_COLOR = 0xFF1A73E8.toInt()
 private const val ROUTE_WIDTH_DP = 13f
 
 /** 仪表屏俯仰：比主屏（70°）更平，小屏上看得到更多前方路网。 */
@@ -53,15 +55,32 @@ private const val CAR_ANCHOR_Y_FRAC = 0.62f
 private const val FOLLOW_TICK_MS = 500L
 
 /**
+ * 仪表屏视觉密度缩放（主屏 `mapViewScale` 的自适应版）：底图地名/POI 字号无公开 API，
+ * 只随 VD density 渲染——宿主给 app 的可用区常是仪表板面板的子区域（小到 400px），
+ * 引擎自然字号在小画布上相对占比失衡（400px 区上 POI 字占宽 ~9.5%，主屏 0.6 缩放后
+ * 仅 ~3%）。走主屏同构补偿：MapView 按 1/scale 布局 + pivot(0,0) scaleX/Y=scale，
+ * 线宽/箭头/pin 位图 ×1/scale、取景锚点 px ÷scale——dp 语义恒定（箭头/路线屏上
+ * 尺寸不变），仅引擎底图内容（地名/POI 图标/路网）相对缩小。
+ *
+ * 宽度锚定：≤800px 线性递减（下限 0.5），≥800px 不干预（与旧观感一致）；
+ * 2048 GL 表面上限同主屏 `safeMapScale`（超限抬 scale 防右侧裁切）。
+ */
+internal fun clusterViewScale(surfaceW: Int, surfaceH: Int): Float {
+    if (surfaceW <= 0 || surfaceH <= 0) return 1f
+    return maxOf((surfaceW / 800f).coerceIn(0.5f, 1f), surfaceW / 2048f, surfaceH / 2048f)
+}
+
+/**
  * 仪表板屏自绘管线（Cluster Display API，Car App API 6+）：宿主为仪表板显示屏派发
  * 独立 Surface，复用主屏的 VirtualDisplay + Presentation 通道挂**第二块**高德 MapView
  * （主屏 Presentation 本就是独立 MapView，与手机 MapHolder 互不共用）。
  *
  * 与主屏的差别：
- * - 只画地图瓦片 + 当前路线 + 车箭头（质量规范 NF-9；转向/车道信息走 `updateTrip`
- *   元数据由车厂自行渲染），**不挂 Compose 叠加层**，无任何输入；
- * - 无 MAP_VIEW_SCALE 几何缩放、无路况彩线/已走灰线/选路层——仪表屏小且信息密度低；
- * - 渲染暂停规则同主屏（手机前台时暂停，避免同进程多 MapView 争抢全局渲染锁）；
+ * - Only draws map tiles + current route + car arrow (quality standard NF-9; turn/lane info goes through `updateTrip`
+ *   metadata rendered by the OEM themselves), **no Compose overlay layer attached**, no input of any kind;
+ * - Visual density adaptive scaling [clusterViewScale] (width-anchored, see its KDoc)——small available regions shrink base map place names/POI to the
+ *   main screen's look and feel; no traffic-color lines / traveled gray lines / route-selection layers;
+ * - Rendering pause rules same as main screen (paused when phone is in foreground, to avoid multiple MapViews in the same process contending for the global rendering lock);
  * - Surface 热换走 VD.setSurface，Presentation/MapView 常驻；离屏绝不 onDestroy。
  */
 object ClusterMapDisplay {
@@ -224,8 +243,11 @@ class ClusterMapPresentation(outerContext: Context, display: android.view.Displa
     /** 最近一次有效航向（无效/静止帧沿用，避免视角甩回正北）。 */
     private var lastBearing = 0f
 
-    private val arrowIcon by lazy { arrowDescriptor(context) }
-    private val pinIcon by lazy { pinDescriptor(context) }
+    /** 视觉密度缩放（见 [clusterViewScale]）：1/scale 布局 + pivot(0,0) 缩放。 */
+    private var viewScale = 1f
+
+    private val arrowIcon by lazy { arrowDescriptor(context, 1f / viewScale) }
+    private val pinIcon by lazy { pinDescriptor(context, 1f / viewScale) }
 
     /** 跟随节拍：2Hz 重解相机 + 箭头。 */
     private val followTick = object : Runnable {
@@ -284,12 +306,32 @@ class ClusterMapPresentation(outerContext: Context, display: android.view.Displa
         map.setOnMyLocationChangeListener { loc -> if (loc != null) lastFix = loc }
         runCatching { map.isTrafficEnabled = true }
         map.moveCamera(CameraUpdateFactory.zoomTo(IDLE_ZOOM))
-        // 取景中心下移：车头朝上时多看前方（引擎像素 API，恒表面 px）
+        // 视觉密度缩放（主屏 mapViewScale 同构自适应版）：1/scale 尺寸布局 + pivot(0,0)
+        // 缩放，小可用区把底图地名/POI 相对压回大屏观感（箭头/路线/锚点走补偿链不变）
         val dm = context.resources.displayMetrics
-        if (dm.widthPixels > 0 && dm.heightPixels > 0) {
-            map.setPointToCenter(dm.widthPixels / 2, (dm.heightPixels * CAR_ANCHOR_Y_FRAC).toInt())
+        val scaled = dm.widthPixels > 0 && dm.heightPixels > 0
+        if (scaled) viewScale = clusterViewScale(dm.widthPixels, dm.heightPixels)
+        if (scaled) {
+            view.pivotX = 0f
+            view.pivotY = 0f
+            view.scaleX = viewScale
+            view.scaleY = viewScale
         }
-        root.addView(view, FrameLayout.LayoutParams(-1, -1))
+        // 取景中心下移：车头朝上时多看前方（引擎像素 API，GL 表面 = 屏 / viewScale）
+        if (scaled) {
+            map.setPointToCenter(
+                (dm.widthPixels / 2 / viewScale).toInt(),
+                (dm.heightPixels * CAR_ANCHOR_Y_FRAC / viewScale).toInt()
+            )
+        }
+        root.addView(
+            view,
+            FrameLayout.LayoutParams(
+                if (scaled) (dm.widthPixels / viewScale).toInt() else -1,
+                if (scaled) (dm.heightPixels / viewScale).toInt() else -1
+            )
+        )
+        Log.i(TAG, "cluster viewScale=$viewScale (${dm.widthPixels}x${dm.heightPixels})")
         scope.launch {
             NaviSession.routePoints.collect {
                 runCatching { redrawRoute() }
@@ -320,10 +362,11 @@ class ClusterMapPresentation(outerContext: Context, display: android.view.Displa
         if (!NaviSession.isActive) return
         val pts = NaviSession.routePoints.value.orEmpty()
         if (pts.isEmpty()) return
+        // 线宽走 GL 表面像素（= 屏上 px / viewScale）：dp 语义屏上恒定
         val density = context.resources.displayMetrics.density
         routePolyline = runCatching {
             a.addPolyline(
-                PolylineOptions().addAll(pts).width(ROUTE_WIDTH_DP * density)
+                PolylineOptions().addAll(pts).width(ROUTE_WIDTH_DP * density / viewScale)
                     .color(ROUTE_COLOR).zIndex(10f)
                     .lineJoinType(PolylineOptions.LineJoinType.LineJoinRound)
                     .lineCapType(PolylineOptions.LineCapType.LineCapRound)

@@ -594,7 +594,14 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
 - **渲染**（`ClusterMapDisplay`）：复用主屏的 VD + Presentation 通道挂**第二块** MapView（主屏
   Presentation 本就是独立 MapView，进程内三块 MapView：手机 MapHolder / 车机 / 仪表）。只画
   地图 + 路线主线 + 终点图钉 + 车箭头，2Hz 跟随（`AutoZoom` 同源，俯仰 55°，取景中心
-  `setPointToCenter(0.5w, 0.62h)`），无 MAP_VIEW_SCALE/路况/灰线/选路层/Compose 叠加层。
+  `setPointToCenter(0.5w, 0.62h)`），无路况/灰线/选路层/Compose 叠加层。
+  **视觉密度自适应缩放 `clusterViewScale`**（2026-11）：宿主给 app 的可用区常是仪表板面板
+  子区域（小到 400px），引擎底图字号只随 VD density 渲染 → 小画布上 POI 字占宽 ~9.5%
+  （主屏 0.6 缩放后 ~3%）＝观感「字太大」。走主屏 MAP_VIEW_SCALE 同构补偿：1/scale 布局
+  + pivot(0,0) scale，**线宽/箭头/pin 位图 ×1/scale、锚点 px ÷scale**（箭头/路线屏上
+  尺寸不变，仅底图内容相对缩小）；宽度锚定 ≤800px 线性（下限 0.5）、≥800 不干预、
+  2048 GL 帽同 `safeMapScale`。注意：`setPointToCenter` 收 MapView 像素（GL 表面 =
+  屏 ÷scale，恒除后传）。
   车箭头用 **billboard**（`setFlat(false)`，屏幕角 = 航向 − cameraBearing）：贴地 flat marker
   在导航态（加路线 polyline 后）不出帧（DHU 2.1 实证，ASCII 像素图核对），billboard 空闲态/
   导航态均可见。渲染暂停规则同主屏
