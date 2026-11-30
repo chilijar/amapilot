@@ -504,12 +504,14 @@ object CarMapControl {
     fun pauseCarRendering() {
         phoneForeground = true
         presentation?.pauseRendering()
+        ClusterMapDisplay.pauseRendering()
     }
 
     /** 手机端退到后台后恢复车机地图渲染。 */
     fun resumeCarRendering() {
         phoneForeground = false
         presentation?.resumeRendering()
+        ClusterMapDisplay.resumeRendering()
     }
 
     /** 车机表面点击命中：宿主经 `onClick` 派发，坐标是**表面像素**；叠加层几何在
@@ -848,6 +850,33 @@ internal var vdDensityDpi: Int = 160
 
 /** 宿主 dpi → VD 密度（越界/未上报兜底 160 = 旧基准，行为与历史版本一致）。 */
 internal fun sanitizeDensity(dpi: Int): Int = if (dpi in 80..640) dpi else 160
+
+/** 遍历视图树，把内部 SurfaceView 的 z-order 全部压回窗口之下（主屏/仪表屏 MapView 共用）。 */
+internal fun forceSurfaceBelow(v: android.view.View) {
+    if (v is android.view.SurfaceView) {
+        runCatching {
+            v.setZOrderOnTop(false)
+            v.setZOrderMediaOverlay(false)
+        }
+    }
+    if (v is android.view.ViewGroup) {
+        for (i in 0 until v.childCount) forceSurfaceBelow(v.getChildAt(i))
+    }
+}
+
+/** 递归找高德内部 GLSurfaceView 切连续渲染（模拟器 VD 冻帧对策；主屏/仪表屏共用）。 */
+internal fun forceContinuousRender(v: android.view.View) {
+    if (v is android.opengl.GLSurfaceView) {
+        runCatching {
+            v.setRenderMode(android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY)
+        }.onSuccess {
+            Log.i(TAG, "GLSurfaceView -> RENDERMODE_CONTINUOUSLY (emulator VD workaround)")
+        }
+    }
+    if (v is android.view.ViewGroup) {
+        for (i in 0 until v.childCount) forceContinuousRender(v.getChildAt(i))
+    }
+}
 
 /** VD 密度因子：dp → 表面像素（px = dp × D/160；dp = px × 160/D）。 */
 internal val densityFactor: Float get() = vdDensityDpi / 160f
@@ -1250,33 +1279,6 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
 
     /** 投影通道暴露给选路自绘层（CarMapControl.projectToScreen）。 */
     fun aMapForProject(): com.amap.api.maps.AMap? = aMap
-
-    /** 遍历视图树，把内部 SurfaceView 的 z-order 全部压回窗口之下。 */
-    private fun forceSurfaceBelow(v: android.view.View) {
-        if (v is android.view.SurfaceView) {
-            runCatching {
-                v.setZOrderOnTop(false)
-                v.setZOrderMediaOverlay(false)
-            }
-        }
-        if (v is android.view.ViewGroup) {
-            for (i in 0 until v.childCount) forceSurfaceBelow(v.getChildAt(i))
-        }
-    }
-
-    /** 递归找高德内部 GLSurfaceView 切连续渲染（模拟器 VD 冻帧对策）。 */
-    private fun forceContinuousRender(v: android.view.View) {
-        if (v is android.opengl.GLSurfaceView) {
-            runCatching {
-                v.setRenderMode(android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY)
-            }.onSuccess {
-                Log.i(TAG, "GLSurfaceView -> RENDERMODE_CONTINUOUSLY (emulator VD workaround)")
-            }
-        }
-        if (v is android.view.ViewGroup) {
-            for (i in 0 until v.childCount) forceContinuousRender(v.getChildAt(i))
-        }
-    }
 
     override fun onStop() {
         // Surface 失效/显示切换时 Presentation 自动走 dismiss 流程

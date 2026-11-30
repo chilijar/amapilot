@@ -14,9 +14,11 @@ set -euo pipefail
 SDK="${ANDROID_HOME:-$HOME/android-sdk}"
 ADB="$SDK/platform-tools/adb"
 DHU_DIR="$SDK/extras/google/auto"
-DHU="$DHU_DIR/desktop-head-unit"
+# DHU_BIN 可指向独立 SDK 根里的 2.1（富仪表板屏 [display:cluster] 需 2.1+）
+DHU="${DHU_BIN:-$DHU_DIR/desktop-head-unit}"
 FAKETIME_SO="$(dirname "$0")/../build/dhu-faketime.so"
 CLUSTER_INI="$(dirname "$0")/dhu-cluster.ini"
+CLUSTER_DISPLAY_INI="$(dirname "$0")/dhu-cluster-display.ini"
 AA_APK="$(ls "$HOME"/Downloads/com.google.android.projection.gearhead_8.1.626424-*.apk 2>/dev/null | head -1)"
 GH=com.google.android.projection.gearhead
 
@@ -88,10 +90,16 @@ sleep 2
 #    c. -i hybrid 开 rotary/dpad 控制器通道 —— 默认 touch 模式静默丢弃 dpad 命令
 #       （旋钮模拟失效根因，见 AGENTS.md「旋钮/dpad 注入」）
 #    d. DHU_CLUSTER=1 追加 dhu-cluster.ini：开仪表板模拟窗口（验证 updateTrip 推送）
+#    e. DHU_CLUSTER_DISPLAY=1 追加 dhu-cluster-display.ini：富仪表板屏（app 自绘，需 DHU 2.1+
+#       经 DHU_BIN 指定；可与 d 同时开）
 DHU_ARGS=(-a -i hybrid)
 if [ "${DHU_CLUSTER:-0}" = "1" ]; then
     [ -f "$CLUSTER_INI" ] || { echo "缺 $CLUSTER_INI"; exit 1; }
     DHU_ARGS+=(-c "$CLUSTER_INI")
+fi
+if [ "${DHU_CLUSTER_DISPLAY:-0}" = "1" ]; then
+    [ -f "$CLUSTER_DISPLAY_INI" ] || { echo "缺 $CLUSTER_DISPLAY_INI"; exit 1; }
+    DHU_ARGS+=(-c "$CLUSTER_DISPLAY_INI")
 fi
 if [ -f "$FAKETIME_SO" ]; then
     echo "启动 DHU（faketime + stdin 保持 + hybrid 输入模式）……窗口将出现在当前 X 会话"

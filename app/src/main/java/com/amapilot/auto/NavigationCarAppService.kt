@@ -10,11 +10,19 @@ import com.amapilot.navigation.CruiseSession
 /**
  * Android Auto 服务入口：声明导航类应用，由车机宿主拉起会话。
  *
+ * 会话分流（Car App API 6+ Cluster Display API）：宿主按显示屏类型 bind——主屏 →
+ * [NavigationSession]；仪表板显示屏（`SessionInfo.DISPLAY_TYPE_CLUSTER`）→
+ * [ClusterNavigationSession]（manifest 声明 `FEATURE_CLUSTER` 后宿主才可能提供）。
+ *
  * Debug 包允许任意宿主连接便于开发调试，Release 包仅允许签名校验通过的宿主。
  */
 class NavigationCarAppService : CarAppService() {
 
-    override fun onCreateSession(): Session = NavigationSession()
+    override fun onCreateSession(sessionInfo: androidx.car.app.SessionInfo): Session {
+        val cluster = sessionInfo.displayType == androidx.car.app.SessionInfo.DISPLAY_TYPE_CLUSTER
+        android.util.Log.i(TAG, "onCreateSession displayType=${sessionInfo.displayType} cluster=$cluster")
+        return if (cluster) ClusterNavigationSession() else NavigationSession()
+    }
 
     override fun onCreate() {
         super.onCreate()

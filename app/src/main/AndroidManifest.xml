@@ -103,6 +103,8 @@
             <intent-filter>
                 <action android:name="androidx.car.app.CarAppService" />
                 <category android:name="androidx.car.app.category.NAVIGATION" />
+                <!-- 仪表板显示屏自绘（Cluster Display API）：声明后宿主才会在支持的车辆上提供仪表板会话 -->
+                <category android:name="androidx.car.app.category.FEATURE_CLUSTER" />
             </intent-filter>
         </service>
     </application>
