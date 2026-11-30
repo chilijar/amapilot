@@ -17,3 +17,4 @@ app/libs/AMap3DMap*.jar
 
 # OpenCode 会话目录（本地工具产物）
 .opencode/
+.humanly.json

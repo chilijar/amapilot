@@ -33,7 +33,8 @@ app/src/main/java/com/amapilot/
 │   ├── TbtScreen.kt        # 自研 TBT 屏（转向卡/上拉面板/车速环）
 │   ├── RoutePlanner.kt     # 多路线驾车规划
 │   ├── AutoZoom.kt         # 速度+机动距离自适应缩放曲线（手机/车机单一来源）
-│   ├── GuidanceController.kt # 机动/语音播报调度
+│   ├── GuidanceController.kt # 机动/语音播报调度（区内转向节流）
+│   ├── InternalRoadMute.kt   # 内部道路播报降噪（重算首播后静音/转向节流/出区强制播报）
 │   ├── VoiceSpeaker.kt     # 系统 TTS 播报
 │   ├── NavigationLauncher.kt # AmapNaviPage 入口（备用）
 │   ├── CruiseSession.kt    # 巡航数据层（GPS 统计+引擎电子眼；幂等 start）
@@ -102,6 +103,22 @@ app/src/main/java/com/amapilot/
   池；**中途驶出**（LEAVE）→ 区间态一律清除（部分路程的均值/剩余保留会误导）。完整进入
   （先 UNENTER 后 ENTER）`averageKmh` 才可信（SDK 均值跟踪基线）；巡航态无区间回调为 SDK
   硬边界。
+- **内部道路偏航重算循环 → 播报降噪（`InternalRoadMute`，用户定稿）**：小区/园区内部路
+  被停车占道时引擎反复重算同一条路（SDK **无**偏航重算控制 API，`AMapNavi`/`NaviSetting`
+  全量方法核对过），每次重算播「已重新规划路线」+ step 重置触发合成播报 = 风暴。官方判定
+  信号在 **`AMapNaviLink`**：`getOwnershipType()` 0公共/1内部/2私有/3·4停车场道路
+  （9.6.0+ 仅驾车）、`getRoadClass()`==5 县乡村内部道路；当前 link 由 `NaviInfo.curStep/
+  curLink` 全局索引从 `navi.naviPath` 解出（`NaviSession.currentLink`，与 linksAheadInStep
+  同源运算，越界=盲窗）。进区 = ownershipType≠0 / roadClass==5 / 路名空或「无名道路」
+  **任一命中（平级 OR，无距离门控——任何时候在内部道路都降噪）**；出区 = 三信号同时
+  转正（非对称防门禁边界抖动）。区内：重算类文本（偏航/重新规划/新路线/改道）**只播第
+  一次**（引擎原文，之后静音到出区；到达/安全/电子眼/限速照播）；转向类（引擎详细原文 +
+  简洁合成）**共用 10s 节流锁**（`allowTurn`，跨来源单一额度）。出区 = **强制播报当前
+  机动**（`GuidanceController.exitGuideText`：「X米后右转」/机动 <30m 时「前方右转」，
+  简洁/详细都播，详细模式与引擎播报可能重复=接受，提前告知优先；`markTurn` 压制紧邻
+  复读）。区内时长 <5s 的毛刺进出不出事件。偏航到重算完成间 `curLink` 是旧路线残影 =
+  盲窗（读不到不退出，路名兜底维持）。进/出区日志带 own/class/road 三值（真车验证走
+  哪条判据；若 ownershipType 全覆盖可删路名兜底收窄误伤）。
 - **底图字号无 API** → 车机 MapView 几何缩放 `MAP_VIEW_SCALE=0.6`（按 1/SCALE 尺寸布局 +
   pivot(0,0) scaleX/Y），地名缩到接近卡片字号。全部补偿链：线宽 `glw()`、徽标/箭头位图
   ×1/SCALE、`setPointToCenter`/bounds 留白 ÷SCALE、`hitRouteLine` 的 toScreenLocation

@@ -45,7 +45,8 @@ internal object GuidanceController {
         resetZoneLocks()
     }
 
-    /** 每帧导航状态入口。[concise] 关时静默；返回本帧合成文本（经 VoiceSpeaker 播出）。 */
+    /** 每帧导航状态入口。[concise] 关时静默；返回本帧合成文本（经 VoiceSpeaker 播出）。
+     *  转向播报经 [InternalRoadMute.allowTurn] 节流（内部道路区内 10s 一句）。 */
     fun onState(s: NaviState, concise: Boolean): List<String> {
         if (!concise || s.arrived) return emptyList()
         val out = mutableListOf<String>()
@@ -53,10 +54,14 @@ internal object GuidanceController {
             lastStep = s.stepIndex
             // 短 step（密集机动）：next 播报本身即接近提醒，不再补第二条
             closeDone = isClose(s)
-            if (s.stepRemainMeters > 0 && s.actionText.isNotBlank()) {
+            if (s.stepRemainMeters > 0 && s.actionText.isNotBlank() &&
+                InternalRoadMute.allowTurn()
+            ) {
                 out += guideText(s)
             }
-        } else if (!closeDone && isClose(s) && s.actionText.isNotBlank()) {
+        } else if (!closeDone && isClose(s) && s.actionText.isNotBlank() &&
+            InternalRoadMute.allowTurn()
+        ) {
             closeDone = true
             out += guideText(s)
         }
@@ -122,6 +127,17 @@ internal object GuidanceController {
     /** "{距离}后{动作}[, 进入{路名}]"；无名道路/空路名省略子句。 */
     internal fun guideText(s: NaviState): String = buildString {
         append(fmtDist(s.stepRemainMeters)).append("后").append(s.actionText)
+        if (isNamedRoad(s.nextRoad)) append("，进入").append(s.nextRoad)
+    }
+
+    /** 出区强制播报句式（[InternalRoadMute] 出区事件驱动，简洁/详细模式都播）：
+     *  机动已近（<30m）改「前方{动作}」（"0米后右转"不上口），其余同 [guideText]。 */
+    internal fun exitGuideText(s: NaviState): String = buildString {
+        if (s.stepRemainMeters < 30) {
+            append("前方").append(s.actionText)
+        } else {
+            append(fmtDist(s.stepRemainMeters)).append("后").append(s.actionText)
+        }
         if (isNamedRoad(s.nextRoad)) append("，进入").append(s.nextRoad)
     }
 

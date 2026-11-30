@@ -10,6 +10,7 @@ import com.amap.api.navi.enums.IconType
 import com.amap.api.navi.enums.NaviType
 import com.amap.api.navi.enums.PathPlanningStrategy
 import com.amap.api.navi.model.AMapLaneInfo
+import com.amap.api.navi.model.AMapNaviLink
 import com.amap.api.navi.model.AMapNaviLocation
 import com.amap.api.navi.model.NaviInfo
 import com.amap.api.navi.model.NaviLatLng
@@ -310,6 +311,7 @@ object NaviSession {
         VoiceSpeaker.start(context)
         appContext = context.applicationContext
         GuidanceController.reset()
+        InternalRoadMute.reset()
         navi.setMultipleRouteNaviMode(true)
         val started = navi.startNavi(if (emulator) NaviType.EMULATOR else NaviType.GPS)
         naviRunning = started
@@ -552,6 +554,7 @@ object NaviSession {
         destination = null
         VoiceSpeaker.shutdown()
         GuidanceController.reset()
+        InternalRoadMute.reset()
         appContext = null
     }
 
@@ -651,6 +654,9 @@ object NaviSession {
                     currentRoad = info.currentRoadName.orEmpty(),
                     speedKmh = info.currentSpeed // NaviInfo.currentSpeed 已是 km/h
                 )
+                // 内部道路播报降噪（见 InternalRoadMute）：喂 link/路名信号；
+                // 出区事件 = 强制播报当前机动（"出小区后的第一个操作"）
+                feedInternalRoadMute(info)
                 // 简洁引导合成（详细模式内部静默；安全/终点类引擎文本不受影响）
                 GuidanceController.onState(
                     _state.value,
@@ -658,13 +664,14 @@ object NaviSession {
                 ).forEach { VoiceSpeaker.speakForce(it) }
             }
 
-            // 引擎广播文本（自研 TBT 的语音播报源）
+            // 引擎广播文本（自研 TBT 的语音播报源）；内部道路区内经降噪过滤
+            // （重算类首播后静音、转向类节流，见 InternalRoadMute.filterEngineText）
             override fun onGetNavigationText(text: String?) {
-                VoiceSpeaker.speak(text)
+                VoiceSpeaker.speak(InternalRoadMute.filterEngineText(text))
             }
 
             override fun onGetNavigationText(type: Int, text: String?) {
-                VoiceSpeaker.speak(text)
+                VoiceSpeaker.speak(InternalRoadMute.filterEngineText(text))
             }
 
             override fun updateCameraInfo(cameras: Array<com.amap.api.navi.model.AMapNaviCameraInfo>?) {
@@ -765,6 +772,55 @@ object NaviSession {
         val inStep = steps.getOrNull(info.curStep)?.links?.size ?: 0
         ((startLink + inStep) - info.curLink).coerceAtLeast(1)
     }.getOrDefault(1)
+
+    /**
+     * 内部道路播报降噪喂帧 + 出区强制播报（onNaviInfoUpdate 每帧调用）。进/出区
+     * 各打一行日志（own/class/road 三值，真车可验证走哪条判据）；出区后当前机动
+     * 立即合成播出（绕过节流，[InternalRoadMute.markTurn] 压制紧邻引擎复读）。
+     */
+    private fun feedInternalRoadMute(info: NaviInfo) {
+        val link = currentLink(info)
+        val road = info.currentRoadName.orEmpty()
+        val linkInternal = link != null && (link.ownershipType != 0 || link.roadClass == 5)
+        val signals = InternalRoadMute.FrameSignals(
+            linkReadable = link != null,
+            linkInternal = linkInternal,
+            roadNamed = GuidanceController.isNamedRoad(road)
+        )
+        when (InternalRoadMute.onFrame(signals)) {
+            InternalRoadMute.ZoneEvent.ENTERED -> android.util.Log.i(
+                "NaviSession",
+                "internal mute ENTER own=${link?.ownershipType ?: -1} " +
+                    "class=${link?.roadClass ?: -1} road='$road' " +
+                    "remain=${info.pathRetainDistance}m"
+            )
+            InternalRoadMute.ZoneEvent.EXITED -> {
+                val s = _state.value
+                android.util.Log.i(
+                    "NaviSession",
+                    "internal mute EXIT own=${link?.ownershipType ?: -1} " +
+                        "class=${link?.roadClass ?: -1} road='$road' " +
+                        "step=${s.stepRemainMeters}m action='${s.actionText}'"
+                )
+                if (s.actionText.isNotBlank()) {
+                    InternalRoadMute.markTurn()
+                    VoiceSpeaker.speakForce(GuidanceController.exitGuideText(s))
+                }
+            }
+            InternalRoadMute.ZoneEvent.NONE -> Unit
+        }
+    }
+
+    /**
+     * 当前车所在 link（NaviInfo step/link 全局索引 → 选中路线模型；越界/模型缺失 =
+     * null，如偏航到重算完成之间的盲窗）。索引运算与 [linksAheadInStep] 同源。
+     */
+    private fun currentLink(info: NaviInfo): AMapNaviLink? = runCatching {
+        val steps = navi?.naviPath?.steps ?: return@runCatching null
+        val step = steps.getOrNull(info.curStep) ?: return@runCatching null
+        val startLink = steps.take(info.curStep).sumOf { it.links?.size ?: 0 }
+        step.links?.getOrNull(info.curLink - startLink)
+    }.getOrNull()
 
     /** 打印每车道 backgroundLane/frontLane/laneTypeId/推荐（调试潮汐/可变车道编码）。 */
     private fun logLanes(lanes: Array<AMapLaneInfo>?) {        lanes?.forEachIndexed { i, l ->
