@@ -589,6 +589,49 @@ fun MapScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         AndroidView(factory = { com.amapilot.map.MapHolder.reset(mapView) }, modifier = Modifier.fillMaxSize())
+        // 引擎加载占位（冷启动到首帧）：就绪（MapHolder.mapReady）或 8s 兜底后淡出，
+        // 把"空白底色"变成明确的加载态；进程内存活期间引擎常驻，占位不再出现
+        val engineReady by com.amapilot.map.MapHolder.mapReady.collectAsState()
+        // 初值直接取当前就绪态：引擎已加载时返回地图屏不闪占位帧
+        var loadHintGone by remember {
+            mutableStateOf(com.amapilot.map.MapHolder.mapReady.value)
+        }
+        LaunchedEffect(engineReady) { if (engineReady) loadHintGone = true }
+        LaunchedEffect(Unit) {
+            // 兜底：极端环境（无网/权限异常）onMapLoaded 不回调时不能让占位常驻
+            kotlinx.coroutines.delay(8_000)
+            loadHintGone = true
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !loadHintGone,
+            exit = androidx.compose.animation.fadeOut(
+                androidx.compose.animation.core.tween(com.amapilot.ui.theme.GmMotion.DurationMedium)
+            ),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                Column(
+                    Modifier
+                        .align(Alignment.Center)
+                        .statusBarsPadding(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "正在加载地图…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+            }
+        }
         // chrome 层：浏览态 ↔ 路线态交叉淡化；方向性动效由元素级入场承担
         androidx.compose.animation.AnimatedContent(
             targetState = routeMode,

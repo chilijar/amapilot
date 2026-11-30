@@ -671,7 +671,7 @@ class CarMapDisplay(private val context: Context) {
         private set
 
     /** 宿主 Surface 就绪（binder 线程调用，必须**毫秒级返回**）：已持久 → 立即热换；
-     *  冷启动 → 延迟 8s 建 VD（引擎初始化不得占主线程，否则回调 ANR）。 */
+     *  冷启动 → 按 [CarBootPace] 分级延迟建 VD（引擎初始化不得占主线程，否则回调 ANR）。 */
     fun start(carSurface: Surface, width: Int, height: Int, hostDpi: Int) {
         Log.i(
             TAG, "host surface ready ${width}x${height} dpi=$hostDpi " +
@@ -687,7 +687,7 @@ class CarMapDisplay(private val context: Context) {
         } else {
             handler.postDelayed({
                 executor.execute { startInternal() }
-            }, START_DELAY_MS)
+            }, CarBootPace.startDelayMs(context))
         }
     }
 
@@ -846,15 +846,71 @@ internal fun sanitizeDensity(dpi: Int): Int = if (dpi in 80..640) dpi else 160
 /** VD 密度因子：dp → 表面像素（px = dp × D/160；dp = px × 160/D）。 */
 internal val densityFactor: Float get() = vdDensityDpi / 160f
 
+// ── 车机冷会话启动分级（见 [CarBootPace]）──
+// 长档 = 原 anti-ANR 定档：模拟器/DHU 是转译 + 软渲染 + 宿主回调风暴的最差环境，
+// 重活必须错峰避开宿主 5s binder 回调时限；短档 = 真机（宿主在车机侧、渲染在手机
+// 端、引擎初始化 <1s），长档在真车上只是纯黑屏时间（~13s → ~2s）。
 /** Surface 就绪 → VD/Activity 启动延迟：让宿主先跑完回调风暴。 */
-private const val START_DELAY_MS = 8_000L
+private const val START_DELAY_SLOW_MS = 8_000L
+private const val START_DELAY_FAST_MS = 1_200L
+
+/** 冷会话 MapView 延后挂载（错开宿主回调风暴，防主线程排队 ANR）。 */
+private const val MAPVIEW_DELAY_SLOW_MS = 3_000L
+private const val MAPVIEW_DELAY_FAST_MS = 400L
+
+/** Compose 叠加层挂载延迟（错峰；创建后先挂一次，onMapLoaded 路径幂等兜底）。 */
+private const val OVERLAY_DELAY_SLOW_MS = 1_500L
+private const val OVERLAY_DELAY_FAST_MS = 500L
+
+/**
+ * 车机冷会话启动分级：错峰延迟按设备环境取档——模拟器/DHU 用长档（转译 + 软渲染
+ * 须避开宿主 5s 回调时限），真机用短档消黑屏。Settings.Global `amapilot_car_boot_pace`
+ * （10s 缓存）可强制：1=短档、2=长档，缺省/0=按设备判定（仿 amapilot_car_tilt 先例）。
+ */
+internal object CarBootPace {
+    private var cachedFast: Boolean = false
+    private var checkedAt = 0L
+
+    /** 是否走短档（真机/强制 1）。 */
+    fun isFast(context: Context): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (checkedAt == 0L || now - checkedAt > 10_000L) {
+            checkedAt = now
+            val prev = cachedFast
+            val override = runCatching {
+                android.provider.Settings.Global.getInt(
+                    context.contentResolver, "amapilot_car_boot_pace", 0
+                )
+            }.getOrDefault(0)
+            cachedFast = when (override) {
+                1 -> true
+                2 -> false
+                else -> !CarRouteStarter.isEmulatorDevice()
+            }
+            if (cachedFast != prev) {
+                android.util.Log.i(
+                    TAG, "car boot pace -> ${if (cachedFast) "fast" else "slow"} " +
+                        "(override=$override)"
+                )
+            }
+        }
+        return cachedFast
+    }
+
+    fun startDelayMs(context: Context): Long =
+        if (isFast(context)) START_DELAY_FAST_MS else START_DELAY_SLOW_MS
+
+    fun mapviewDelayMs(context: Context): Long =
+        if (isFast(context)) MAPVIEW_DELAY_FAST_MS else MAPVIEW_DELAY_SLOW_MS
+
+    fun overlayDelayMs(context: Context): Long =
+        if (isFast(context)) OVERLAY_DELAY_FAST_MS else OVERLAY_DELAY_SLOW_MS
+}
 
 /**
  * 车机地图 Presentation：显示在以宿主 Surface 为目标的 VirtualDisplay 上；高德
  * [MapView] + 系统 GPS 定位源，相机跟随/手势经 [CarMapControl] 中转。
  */
-/** 冷会话 MapView 延后挂载（错开宿主回调风暴，防主线程排队 ANR）。 */
-private const val MAPVIEW_DELAY_MS = 3000L
 
 class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     android.app.Presentation(outerContext, display),
@@ -971,7 +1027,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             }
         }
         // 先挂空容器：MapView 初始化（引擎 load）是主线程重活，过载时会把宿主回调
-        // 排到 5s 时限外 = ANR。延后 MAPVIEW_DELAY_MS 让回调风暴先过
+        // 排到 5s 时限外 = ANR。延后挂载（[CarBootPace.mapviewDelayMs]）让回调风暴先过
         val root = android.widget.FrameLayout(context)
         setContentView(root)
         CarMapControl.presentation = this
@@ -982,7 +1038,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         )
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
             if (!deferredMapDead) initMapView(savedInstanceState, root)
-        }, MAPVIEW_DELAY_MS)
+        }, CarBootPace.mapviewDelayMs(context))
     }
 
     /** Presentation dismiss 后延迟任务不得再挂 MapView。 */
@@ -1050,8 +1106,9 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
                     )
                 }
             }
-            // 引擎就绪 2s 后再挂 UI 叠加层（错峰主线程重活，防宿主回调 ANR）
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ attachOverlay() }, 2000)
+            // 引擎就绪后再挂一次 UI 叠加层（错峰主线程重活，防宿主回调 ANR；延迟按
+            // 启动分级，attachOverlay 幂等）
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ attachOverlay() }, CarBootPace.overlayDelayMs(context))
         }
         // 路线/途经点数据流 → 重绘（发起导航/切路线/加途经点/取消 全由 flow 驱动）；
         // 收集器防猝死：裸抛会永久终止 collect（逐次兜底 + 日志）
@@ -1148,9 +1205,10 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             )
         }
         // 叠加层与引擎加载解耦：真机 VD 上 onMapLoaded 可能分钟级才到，门控其上会让
-        // 整屏黑到引擎就绪；创建后 1.5s 先挂 overlay，onMapLoaded 路径作兜底（幂等）
+        // 整屏黑到引擎就绪；创建后先挂 overlay（延迟按启动分级），onMapLoaded 路径作
+        // 兜底（幂等）
         android.os.Handler(android.os.Looper.getMainLooper())
-            .postDelayed({ attachOverlay() }, 1500)
+            .postDelayed({ attachOverlay() }, CarBootPace.overlayDelayMs(context))
     }
 
     /** onMapLoaded 后 2s 挂载 Compose 叠加层（错峰主线程重活，防宿主回调 ANR）。 */

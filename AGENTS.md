@@ -492,7 +492,17 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
 - **持久化地图**：VD/Presentation/引擎为 companion 级单例，Surface 热换用
   `VirtualDisplay.setSurface`（毫秒级）；`stop()` = detach 不销毁，`destroy()` 仅进程级。
 - **回调在 binder/主线程**：`onSurfaceAvailable/Destroyed` 内只做毫秒级投递，重活甩后台+
-  延迟（8s），否则宿主 5s 回调超时 → 收回 Surface。
+  延迟（**分级**，见 `CarBootPace`），否则宿主 5s 回调超时 → 收回 Surface。
+- **启动白屏/黑屏 ≠ 瓦片重新下载**：高德 3D 引擎自带磁盘瓦片缓存（同区域重复打开不
+  重拉；v11 3D jar 内含 `com.amap.api.maps.offlinemap.OfflineMapManager` 离线城市包
+  API，属弱网增强、与启动空白无关）。空白 = ①引擎 native 初始化 + GL 首帧（手机冷
+  启动 2~4s）；②车机冷会话的防 ANR 错峰延迟（原 8s+3s+1.5~2s ≈ 13s，模拟器/DHU
+  定档）。**修复（2026-11 定稿）**：`CarBootPace` 启动分级——模拟器保持长档
+  （8s/3s/1.5s），真机短档（1.2s/0.4s/0.5s），`Settings.Global amapilot_car_boot_pace`
+  （1=快 2=慢，缺省按设备）可实车调；手机端 `MainActivity.onCreate` posted 引擎预热
+  （隐私已同意+key 有效+崩溃自救通过三守卫）+ windowBackground 对齐主题底色
+  （`window_background_day/night`）+ `MapHolder.mapReady`（onMapLoaded 单次置位，
+  `reset` 重挂防 `clear()` 清监听）驱动 `MapScreen` 加载占位（8s 兜底淡出）。
 - **`setSurfaceCallback` 重注册会让宿主销毁重建 Surface** → 只在"尚未拿到 Surface"时按
   10s 间隔重试，拿到后停手。
 - **模板态门槛**：只有 NavigationTemplate 才派发 Surface → 巡航必须已激活（GPS 有定位）。

@@ -1,3 +1,5 @@
 <resources>
-    <style name="Theme.Amapilot" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Amapilot" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background_day</item>
+    </style>
 </resources>

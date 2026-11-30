@@ -14,12 +14,24 @@ object MapHolder {
     @Volatile
     private var instance: MapView? = null
 
+    /** 引擎首帧就绪流（onMapLoaded 单次置位，进程内只进不退）：加载占位层的显隐源。 */
+    val mapReady = kotlinx.coroutines.flow.MutableStateFlow(false)
+
     /** 获取共享 [MapView]（首次创建，applicationContext 避免持有 Activity）。 */
     fun acquire(context: Context): MapView =
         instance ?: synchronized(this) {
-            instance ?: MapView(context.applicationContext).apply { onCreate(null) }
-                .also { instance = it }
+            instance ?: MapView(context.applicationContext).apply {
+                onCreate(null)
+                armMapLoadedListener()
+            }.also { instance = it }
         }
+
+    /** onMapLoaded 监听（幂等）：[com.amap.api.maps.AMap.clear] 可能清掉监听器，
+     *  [reset] 每次重挂直至就绪。 */
+    private fun MapView.armMapLoadedListener() {
+        if (mapReady.value) return
+        map.setOnMapLoadedListener { mapReady.value = true }
+    }
 
     /** AndroidView factory 中调用：清空上一屏覆盖物与全局监听后返回实例。 */
     fun reset(mapView: MapView): MapView {
@@ -32,6 +44,7 @@ object MapHolder {
             setOnMapTouchListener(null)
             setOnMyLocationChangeListener(null)
         }
+        mapView.armMapLoadedListener()
         return mapView
     }
 
@@ -40,6 +53,7 @@ object MapHolder {
         synchronized(this) {
             instance?.onDestroy()
             instance = null
+            mapReady.value = false
         }
     }
 

@@ -1,3 +1,5 @@
 <resources>
-    <style name="Theme.Amapilot" parent="android:Theme.Material.NoActionBar" />
+    <style name="Theme.Amapilot" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/window_background_night</item>
+    </style>
 </resources>

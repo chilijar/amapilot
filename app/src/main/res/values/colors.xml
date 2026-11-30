@@ -1,1 +1,6 @@
-<resources />
+<resources>
+    <!-- 冷启动 windowBackground（与 Compose 主题 background 同色：浅 = Gray50，
+         深 = DarkBackground），把"纯白/纯黑闪屏"变成无缝的加载底色 -->
+    <color name="window_background_day">#F8F9FA</color>
+    <color name="window_background_night">#121316</color>
+</resources>

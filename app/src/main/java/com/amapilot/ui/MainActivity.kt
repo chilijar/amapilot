@@ -112,6 +112,19 @@ class MainActivity : ComponentActivity() {
         if (prefs.getBoolean(KEY_PRIVACY_AGREED, false)) {
             com.amapilot.settings.AmapPrivacy.assert(this)
         }
+        // 引擎预热（消启动白屏）：隐私已同意 + key 有效才建（守卫与首屏 MapScreen
+        // 组合同源；崩溃自救未通过也不建，避免在坏状态里更早触发崩溃）。posted 到
+        // 主线程队列，不阻塞 Activity 启动路径；MapScreen 首次组合时 acquire 直接
+        // 命中共享实例，引擎 native 初始化与权限弹窗/首帧绘制重叠。
+        if (prefs.getBoolean(KEY_PRIVACY_AGREED, false) &&
+            bootFails < 2 &&
+            com.amapilot.settings.AmapKey.isConfigured(appContext)
+        ) {
+            android.os.Handler(mainLooper).post {
+                runCatching { com.amapilot.map.MapHolder.acquire(appContext) }
+                    .onFailure { android.util.Log.w("MainActivity", "map prewarm failed", it) }
+            }
+        }
         setContent {
             // Activity 销毁时回收共享地图引擎（屏间切换不销毁，见 MapHolder）
             androidx.compose.runtime.DisposableEffect(Unit) {
