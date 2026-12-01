@@ -235,10 +235,12 @@ fun MapScreen(
     }
 
     /** 每个 GPS fix 更新自绘定位视觉：精度圈、方向扇形、圆点。 */
-    fun updateLocationOverlays(latLng: LatLng, accuracy: Float, bearing: Float) {
+    fun updateLocationOverlays(latLng: LatLng, accuracy: Float, bearing: Float, speed: Float) {
         headingSensor.location = latLng.latitude to latLng.longitude
-        // GPS course 有效性记录：驱动传感器实时扇形的让位窗口
-        fixBearingValid = bearing in 0.1f..359.9f
+        // GPS course 有效性：bearing 在值域且实际在移动（静止/网络 fix/陈旧种子 bearing=0
+        // 均无效）。静止时 course 本身无意义，传感器航向实时接管扇形
+        val courseValid = bearing in 0.1f..359.9f && speed >= 1.5f
+        fixBearingValid = courseValid
         // 精度圈与方向扇形共用同一半径（GPS 精度过高时取下限，保证可见）
         val radius = maxOf(if (accuracy > 0f) accuracy.toDouble() else 0.0, 25.0)
         val circle = accuracyCircle
@@ -259,7 +261,7 @@ fun MapScreen(
         val sensorHeading = headingSensor.heading.value
         val last = lastFix
         val heading: Float? = when {
-            bearing in 0.1f..359.9f -> bearing
+            courseValid -> bearing
             sensorHeading != null -> sensorHeading
             last != null -> {
                 val dLat = latLng.latitude - last.latitude
@@ -362,7 +364,7 @@ fun MapScreen(
                         val latLng = LatLng(it.latitude, it.longitude)
                         myLocation = latLng
                         onLocationChanged(latLng)
-                        updateLocationOverlays(latLng, it.accuracy, it.bearing)
+                        updateLocationOverlays(latLng, it.accuracy, it.bearing, it.speed)
                         // 终点=我的位置（被拖到末位）：终点 Pin 跟随定位移动
                         if (currentStops.lastOrNull() == RouteStop.MyLocation) {
                             resultMarker?.position = latLng

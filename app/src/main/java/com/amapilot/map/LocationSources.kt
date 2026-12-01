@@ -70,7 +70,8 @@ object SystemLocations {
     /**
      * 向全部启用中的 provider 注册位置更新（排除 passive）。
      * 入口经 [hasLocationPermission] 自检，lint 不识别自定义守卫函数，故 SuppressLint。
-     * @param seed 是否回放 lastKnownLocation（蓝点秒出）；做速度/里程统计应传 false——
+     * @param seed 是否回放 lastKnownLocation（蓝点秒出）；回放值会清零 bearing/speed
+     * （旧时刻快照，不能当实时 course/速度用）；做速度/里程统计应传 false——
      * 种子位置时间戳旧，与首个实时 fix 的位移差会被误算成瞬时速度
      * @return 是否至少注册成功一个 provider
      */
@@ -97,8 +98,14 @@ object SystemLocations {
                                 "seed provider=$provider fix=${cached.latitude},${cached.longitude} age=${ageS}s"
                             )
                         }
+                        // 种子只提供位置（蓝点秒出）；bearing/speed 是旧时刻的快照，
+                        // 清零防止冒充实时值（陈旧 bearing 冻结方向扇形、旧速度误判行驶态）
+                        val sanitized = android.location.Location(cached).apply {
+                            bearing = 0f
+                            speed = 0f
+                        }
                         android.os.Handler(context.mainLooper).postDelayed({
-                            runCatching { listener.onLocationChanged(cached) }
+                            runCatching { listener.onLocationChanged(sanitized) }
                         }, 600L)
                     }
             }
