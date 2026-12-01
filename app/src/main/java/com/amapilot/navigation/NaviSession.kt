@@ -741,7 +741,8 @@ object NaviSession {
                     // 诊断：导航态唯一位置写入方（引擎）。冻起点时看这里是否停发/停值
                     it.coord?.let { c ->
                         com.amapilot.map.FixLog.log(
-                            "navi", c.latitude, c.longitude, "spd=${it.speed}"
+                            "navi", c.latitude, c.longitude,
+                            "spd=${it.speed} b=${it.bearing} rb=${it.roadBearing}"
                         )
                     }
                 }
