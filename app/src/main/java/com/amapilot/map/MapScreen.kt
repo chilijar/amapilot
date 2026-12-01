@@ -239,7 +239,9 @@ fun MapScreen(
         headingSensor.location = latLng.latitude to latLng.longitude
         // GPS course 有效性：bearing 在值域且实际在移动（静止/网络 fix/陈旧种子 bearing=0
         // 均无效）。静止时 course 本身无意义，传感器航向实时接管扇形
-        val courseValid = bearing in 0.1f..359.9f && speed >= 1.5f
+        // 步行 1.4m/s 也算移动（阈值 1.0）：户外步行 GPS course 指向行进方向，
+        // 优于手持姿态的传感器读数；静止时传感器实时接管
+        val courseValid = bearing in 0.1f..359.9f && speed >= 1.0f
         fixBearingValid = courseValid
         // 精度圈与方向扇形共用同一半径（GPS 精度过高时取下限，保证可见）
         val radius = maxOf(if (accuracy > 0f) accuracy.toDouble() else 0.0, 25.0)

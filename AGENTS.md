@@ -187,6 +187,16 @@ app/src/main/java/com/amapilot/
 - **`AMapTrafficStatus.linkIndex` 是 link 索引不是坐标索引**：路况分段染色必须经
   link→坐标偏移表换算（`NaviSession.routeLinkStarts`，steps→links 展平+比例缩放），
   否则色带整体错位。
+- **定位 course 的三个真值陷阱（2026-12 真机诊断实录）**：①`getLastKnownLocation` 种子
+  回放带着**上次移动时刻**的 bearing/speed（可能几小时前），直灌监听链会冒充实时
+  course——浏览扇形被早晨的 16.4° 冻了一整天；`SystemLocations.request` 回放前清零
+  bearing/speed。②course 有效 = bearing 在值域 **且实际在移动**，阈值 **1.0 m/s**
+  （步行 1.4 m/s 必须覆盖；写成 1.5 会把步行踢回传感器 = 手持姿态 ≠ 行进方向）。
+  ③静止时 GPS fix 会保留上次移动的 bearing（此时无意义）→ 传感器实时接管扇形
+  （HeadingSensor 15Hz 流 + `fixBearingValid` 闸门，扇形转动需要 ground overlay
+  bearing 实时写）。TBT 箭头/相机航向 = `AMapNaviLocation.roadBearing`（道路朝向）
+  优先于 `bearing`（行进 course）：车态吸附道路平滑优质，**步速下道路匹配差**
+  （诊断中，`navi` 探针带 `spd=/b=/rb=`）。
 - **已走灰线边界 = GPS 窗口化投影为主、引擎 remain 兜底**：`projectOnRoute` 把车位投影
   到路线弧长（连续、与箭头同源），搜索限上一拍边界 ±250m 弧长窗口（全局最近点在掉头段
   有歧义，会吸到对向段）;垂距 >60m = 偏离，退回引擎 traveled-based
