@@ -196,7 +196,18 @@ app/src/main/java/com/amapilot/
   （HeadingSensor 15Hz 流 + `fixBearingValid` 闸门，扇形转动需要 ground overlay
   bearing 实时写）。TBT 箭头/相机航向 = `AMapNaviLocation.roadBearing`（道路朝向）
   优先于 `bearing`（行进 course）：车态吸附道路平滑优质，**步速下道路匹配差**
-  （诊断中，`navi` 探针带 `spd=/b=/rb=`）。
+  （诊断中，`navi` 探针带 `spd=/b=/rb=`，步行实测后用
+  `scripts/locfix-analyze.py` 按 `spd` 分桶判读 |b−rb| 偏差）。2026-12-01 真车
+  复盘：当日「引擎定位流死火」观感 = 扇形冻结被误读成定位失败（传感器实时接管
+  上线后真车全程位置流正常、prewarm 开）。
+- **FixLog 写入方探针（`adb logcat -s LocFix`，`map/LocationSources.kt`）**：真车
+  「停车回起点 / 导航冻起点」类回归的判读器——进程内每个向位置流/地图定位层写
+  坐标的调用点按 tag 留痕（`navi`/`engine`/`sys`/`mapLayer`/`seed`；首条必记，
+  此后 ≥10s 或位移 ≥100m 必记 = 任何跳变/写入方交接都落日志），**停车后谁在写
+  起始坐标即缓存持有方**，无需推理归属。判读用 `scripts/locfix-analyze.py`（跳变
+  事件 + seed 清单 + navi 探针速度分桶）。真机抓取注意：走出 Wi-Fi 范围须设备侧
+  采集（`adb shell 'setsid logcat -s LocFix … > /data/local/tmp/x.log &'` 随
+  adb 断开存活；勿把 `pkill -f` 与启动写在同一条 shell——命令行含目标串会自杀）。
 - **已走灰线边界 = GPS 窗口化投影为主、引擎 remain 兜底**：`projectOnRoute` 把车位投影
   到路线弧长（连续、与箭头同源），搜索限上一拍边界 ±250m 弧长窗口（全局最近点在掉头段
   有歧义，会吸到对向段）;垂距 >60m = 偏离，退回引擎 traveled-based
@@ -351,7 +362,9 @@ ABI 而不提取高德 ARM-only 库 → 地图渲染 `UnsatisfiedLinkError`。�
   活）；模拟器 GPS 管线实测正常 = 摸不到出问题的融合路径。代价 = Play
   file-by-file 差分补丁只对未压缩文件高效，回退后 SDK so 字节不变也得全量下载
   （~80MB）；**高德官方确认 libapssdk 兼容未解压 so 前勿再切回**（切回须同时改
-  DSL 与 placeholder，且必须真车回归导航/巡航定位）。AAB 文件内部 so 仍 DEFLATED
+  DSL 与 placeholder，且必须真车回归导航/巡航定位）。**2026-12-01 真车实跑 v0.23.6
+  （回退形态）确认闭环**：停车回起点未复现、全程定位流正常（含 prewarm 开）——
+  mmap 归因成立、回归关闭。AAB 文件内部 so 仍 DEFLATED
   只是上传格式，Play 端按 BundleConfig 重新生成设备 APK。
 - 差分收益的其他纪律（形态回退后仅对代码/资源部分生效）：SDK 版本不动（md5 pin）、
   少升 AGP/Gradle/Kotlin（重排全部 dex = 一次大更新）、资源增量式增删。
@@ -654,7 +667,9 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   定档）。**修复（2026-11 定稿）**：`CarBootPace` 启动分级——模拟器保持长档
   （8s/3s/1.5s），真机短档（1.2s/0.4s/0.5s），`Settings.Global amapilot_car_boot_pace`
   （1=快 2=慢，缺省按设备）可实车调；手机端 `MainActivity.onCreate` posted 引擎预热
-  （隐私已同意+key 有效+崩溃自救通过三守卫）+ windowBackground 对齐主题底色
+  （隐私已同意+key 有效+崩溃自救通过三守卫；`Settings.Global amapilot_prewarm=0`
+  可关闭——2026-12 诊断开关，当日「无窗口预热 → 引擎半死」嫌疑已被扇形冻结误读
+  解释、真车 prewarm 开位置流正常，开关保留为排查工具）+ windowBackground 对齐主题底色
   （`window_background_day/night`）+ `MapHolder.mapReady`（onMapLoaded 单次置位，
   `reset` 重挂防 `clear()` 清监听）驱动 `MapScreen` 加载占位（8s 兜底淡出）。
 - **`setSurfaceCallback` 重注册会让宿主销毁重建 Surface** → 只在"尚未拿到 Surface"时按
