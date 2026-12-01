@@ -147,7 +147,7 @@ A: 确认安装来源为 Play（`adb shell dumpsys package com.amapilot | grep i
 **Q: 以后更新版本？**
 A: 修改版本号 → `./gradlew bundlePlay` → 上传新 AAB → 测试员在 Play 商店直接更新。
 
-## 更新体积与 Play 差分（2026-12 回退）
+## 更新体积与 Play 差分（2026-12 二次回退）
 
 app 用**两个发布变体**区分发布渠道（高德 SDK so 原始 ~93MB）：
 
@@ -157,13 +157,18 @@ app 用**两个发布变体**区分发布渠道（高德 SDK so 原始 ~93MB）�
 | `play`（`bundlePlay`） | AAB | **压缩 + 提取式（与 release 相同）** | Play 上传 |
 | `debug`（`assembleDebug`） | APK | 压缩 + 提取式 | 模拟器转译链 workaround |
 
-- **2026-12 回退说明**：0.23.2~0.23.3 曾把 play 变体设为
-  `extractNativeLibs=false`（Play 设备 APK so 未压缩 mmap，换 file-by-file 差分
-  更新收益）→ 真车引擎定位流死火：导航冻在起点 / 巡航停车回网络锚点。指纹 =
-  `libapssdk.so`（高德定位 native 库）在 APK 内 mmap 直跑时自校验失败静默降级
-  （GPS native 管线死、Java/HTTP 网络定位活；模拟器 GPS 管线正常，摸不到出问题
-  的融合路径）。**高德官方确认兼容未解压 so 前勿切回 false**，切回前必须真车
-  回归导航/巡航定位。
+- **so 形态的真正开关 = 全局 `packaging.jniLibs.useLegacyPackaging = true`**（AAB
+  路径）：AGP 把它写进 AAB 的 `BundleConfig.uncompress_native_libs`，Play 生成设备
+  APK 时照此决定压缩/解压。manifest 的 `extractNativeLibs` placeholder 只对直接出
+  APK 的路径（assembleDebug/Release/Play）生效，**管不到 AAB**——0.23.4 曾只改
+  placeholder 就上传，Play 设备 APK 仍 mmap（安装后 lib 目录为空），等于没测。
+  本地验证法：`unzip -p app-play.aab BundleConfig.pb` 解码，`optimizations` 下
+  `uncompress_native_libs.enabled` 应缺省/false。
+- **两次回退史**：0.23.2 删全局 DSL、用 placeholder 把 play 切 mmap（换 Play 差分
+  更新收益）→ 真车引擎定位流死火（导航冻起点 / 巡航停车回锚点；libapssdk.so mmap
+  自校验嫌疑）；0.23.4 只改 placeholder 回退 → AAB 路径不生效、Play 仍 mmap；
+  0.23.5 恢复全局 DSL=true 才真正回到解压式。**高德确认兼容未解压 so 前勿再动**，
+  要动必须 DSL+placeholder 一起改且真车回归。
 - 回退后 Play 更新恢复全量下载（SDK so 字节不变也无法逐文件 patch，~80MB 级）；
   首次安装回到压缩传输体积（~80MB 级，优于未压缩时期的 ~135MB）。
 - ⚠️ **Play 上传仍只走 `bundlePlay` 的 AAB**：变体职责保持清晰（initWith 继承

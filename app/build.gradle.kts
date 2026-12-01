@@ -74,13 +74,11 @@ android {
         }
         create("play") {
             // Play 商店专用变体：bundlePlay 出 AAB（initWith 继承 release
-            // 全部构建配置）。so 形态与 release 相同 = 解压式（extractNativeLibs
-            // =true）——2026-12 真车回归：0.23.2 起 Play 包 so 改 mmap 后引擎
-            // 定位流死火（导航冻在起点 / 巡航停车回网络锚点），指纹指向
-            // libapssdk.so（高德定位 native 库）在 APK 内 mmap 直跑时自校验
-            // 失败静默降级（模拟器 GPS 管线正常 = 出问题的是模拟器测不到的
-            // 融合路径）。回退解压式 = 放弃 Play 差分更新收益（SDK so 字节
-            // 不变也得全量下载）；高德确认兼容未解压 so 前勿切回 false。
+            // 全部构建配置）。so 形态 = 解压式（2026-12 回退）：AAB 路径由全局
+            // packaging.jniLibs.useLegacyPackaging=true 驱动（manifest placeholder
+            // 不控制 AAB，见 packaging 块注释）；真车回归 0.23.2~0.23.4 的 mmap
+            // 形态 → 引擎定位流死火（libapssdk.so 自校验嫌疑），高德确认兼容
+            // 未解压 so 前勿改回，切回前必须真车回归导航/巡航定位。
             initWith(getByName("release"))
             manifestPlaceholders["extractNativeLibs"] = "true"
         }
@@ -106,10 +104,18 @@ android {
         compose = true
     }
     packaging {
-        // jniLibs.useLegacyPackaging 刻意不设（AGP 全局 DSL，无法按变体分流，
-        // 混合构建 assembleDebug+assembleRelease 会把 debug 也带成未压缩、破坏
-        // 模拟器提取式加载）。so 压缩/提取行为改由各 buildType 的
-        // manifestPlaceholders["extractNativeLibs"] 驱动，见 buildTypes 注释。
+        // jniLibs.useLegacyPackaging = true（2026-12 恢复）：AAB 的 so 形态由
+        // BundleConfig.uncompress_native_libs 驱动，它只跟这条 DSL 走——manifest
+        // placeholder 的 extractNativeLibs 在 bundlePlay 出 AAB 路径上不生效
+        // （实证：v0.23.4 AAB manifest 已是 true，Play 设备 APK 仍 mmap/安装后
+        // lib 目录为空）。三变体现在全部要解压式（debug=模拟器转译链、release=
+        // 侧载、play=定位回归修复），全局 true 无带偏风险；变体 manifest
+        // placeholders 保留（APK 路径仍由 manifest 驱动，两者一致）。
+        // 0.23.2~0.23.4 曾删此 DSL 换 placeholder 分流 → Play 渠道 mmap 引发
+        // 真车定位回归，勿再单独依赖 placeholder 控制 AAB 形态。
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

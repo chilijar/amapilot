@@ -329,25 +329,20 @@ x86_64 模拟器上 androidx 自带 `lib/x86_64/libandroidx.graphics.path.so`，
 ABI 而不提取高德 ARM-only 库 → 地图渲染 `UnsatisfiedLinkError`。解决（已内置）：
 - `app/build.gradle.kts`：`ndk { abiFilters += "arm64-v8a" }`（APK 仅含 arm64，
   PM 无从选错 ABI）
-- so 压缩/提取**按 buildType 三变体分流**（manifest 写
-  `android:extractNativeLibs="${extractNativeLibs}"` placeholder）：
-  `debug` = `true`（压缩 + PM 提取到磁盘，模拟器转译链依赖）；
-  `release` = `true`（GitHub/侧载 APK，压缩 ~80MB）；
-  `play` = **`true`（2026-12 回退）**（`bundlePlay` 出 AAB 上传 Play，`initWith(release)`
-  继承全部发布配置；so 形态与 release 相同 = 解压式。
-  **Play 上传只能用 bundlePlay 的 AAB，勿用 bundleRelease**：保持变体职责清晰，
-  便于日后单独调整 Play 渠道形态）。
-  **勿改回全局 DSL `packaging.jniLibs.useLegacyPackaging` 分流**：
-  它是 namespace 级，混合构建会把所有变体带偏（2026-11 实证翻车）；AGP 8.13
-  在 DSL 未设时以 manifest 属性驱动打包。
-- **play 曾试过 `false`（so 未压缩 STORED + mmap，0.23.2~0.23.3）→ 真车引擎定位流
-  死火已回退**：导航冻在起点 / 巡航停车回网络锚点；指纹 = `libapssdk.so`（高德定位
-  native 库）APK 内 mmap 直跑时自校验失败静默降级（GPS native 管线死、Java/HTTP
-  网络定位活）；模拟器 GPS 管线实测正常 = 摸不到出问题的融合路径。代价 = Play
+- so 压缩/提取：**全局 DSL `packaging.jniLibs.useLegacyPackaging = true` 驱动 AAB
+  路径**（2026-12 恢复；AGP 把它写进 AAB 的 BundleConfig
+  `uncompress_native_libs.enabled`，**manifest placeholder 的 extractNativeLibs
+  只管 APK 路径、管不到 bundlePlay 出的 AAB**——实证：v0.23.4 AAB 的 manifest
+  已是 true，Play 设备 APK 仍 mmap、安装后 lib 目录为空）。三变体（debug/release/
+  play）manifest placeholder 保持 `true`（APK 路径一致，两者同值无冲突）。
+- **play 曾用 placeholder 试图单独切 mmap（0.23.2~0.23.4）→ 真车引擎定位流死火
+  已回退**：导航冻在起点 / 巡航停车回网络锚点；指纹 = `libapssdk.so`（高德定位
+  native 库）mmap 直跑时自校验失败静默降级（GPS native 管线死、Java/HTTP 网络定位
+  活）；模拟器 GPS 管线实测正常 = 摸不到出问题的融合路径。代价 = Play
   file-by-file 差分补丁只对未压缩文件高效，回退后 SDK so 字节不变也得全量下载
-  （~80MB）；**高德官方确认 libapssdk 兼容未解压 so 前勿再切回 false**，切回前
-  必须真车回归导航/巡航定位。AAB 文件内部 so 仍 DEFLATED 只是上传格式，Play 端
-  按 manifest 重新生成设备 APK。
+  （~80MB）；**高德官方确认 libapssdk 兼容未解压 so 前勿再切回**（切回须同时改
+  DSL 与 placeholder，且必须真车回归导航/巡航定位）。AAB 文件内部 so 仍 DEFLATED
+  只是上传格式，Play 端按 BundleConfig 重新生成设备 APK。
 - 差分收益的其他纪律（形态回退后仅对代码/资源部分生效）：SDK 版本不动（md5 pin）、
   少升 AGP/Gradle/Kotlin（重排全部 dex = 一次大更新）、资源增量式增删。
 
