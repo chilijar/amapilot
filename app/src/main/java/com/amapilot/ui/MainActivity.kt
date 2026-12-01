@@ -116,7 +116,15 @@ class MainActivity : ComponentActivity() {
         // 组合同源；崩溃自救未通过也不建，避免在坏状态里更早触发崩溃）。posted 到
         // 主线程队列，不阻塞 Activity 启动路径；MapScreen 首次组合时 acquire 直接
         // 命中共享实例，引擎 native 初始化与权限弹窗/首帧绘制重叠。
-        if (prefs.getBoolean(KEY_PRIVACY_AGREED, false) &&
+        // 诊断开关 amapilot_prewarm=0 可关闭预热（真车回归定位断流的排除法：预热把
+        // 引擎 native 初始化提前到无窗口阶段，真机引擎对无窗口 onCreate 敏感——见
+        // ClusterMapDisplay「无 window 时真机引擎不 load」实证；仿 amapilot_force_gps_navi
+        // 先例即时读 Settings.Global，onCreate 单次调用无需缓存）
+        val prewarmOn = runCatching {
+            android.provider.Settings.Global.getInt(contentResolver, "amapilot_prewarm", 1)
+        }.getOrDefault(1) == 1
+        if (prewarmOn &&
+            prefs.getBoolean(KEY_PRIVACY_AGREED, false) &&
             bootFails < 2 &&
             com.amapilot.settings.AmapKey.isConfigured(appContext)
         ) {
@@ -124,6 +132,8 @@ class MainActivity : ComponentActivity() {
                 runCatching { com.amapilot.map.MapHolder.acquire(appContext) }
                     .onFailure { android.util.Log.w("MainActivity", "map prewarm failed", it) }
             }
+        } else if (!prewarmOn) {
+            android.util.Log.i("MainActivity", "map prewarm disabled (amapilot_prewarm=0)")
         }
         setContent {
             // Activity 销毁时回收共享地图引擎（屏间切换不销毁，见 MapHolder）
