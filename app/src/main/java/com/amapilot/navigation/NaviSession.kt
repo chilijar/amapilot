@@ -736,7 +736,15 @@ object NaviSession {
             }
 
             override fun onLocationChange(location: AMapNaviLocation?) {
-                location?.let { _location.value = it }
+                location?.let {
+                    _location.value = it
+                    // 诊断：导航态唯一位置写入方（引擎）。冻起点时看这里是否停发/停值
+                    it.coord?.let { c ->
+                        com.amapilot.map.FixLog.log(
+                            "navi", c.latitude, c.longitude, "spd=${it.speed}"
+                        )
+                    }
+                }
             }
 
             override fun onArriveDestination() {

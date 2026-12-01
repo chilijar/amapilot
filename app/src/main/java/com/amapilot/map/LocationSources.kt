@@ -8,6 +8,51 @@ import com.amap.api.location.AMapLocation
 import com.amap.api.maps.LocationSource
 
 /**
+ * 位置写入方诊断日志（进程级单例，按写入方标签独立节流）。
+ *
+ * 真车回归「停车回起点 / 导航冻起点」类问题时的判读器：全 app 每个向位置流
+ * （或地图定位层）写坐标的调用点都经 [log] 打标签留痕——`tag` 即写入者、
+ * 坐标即所写值，`adb logcat -s LocFix` 直接读出**停车后是谁在写起始点坐标**，
+ * 无需推理缓存归属（高德融合 last-known / 引擎初始锚点 / 自家 seed 回放）。
+ *
+ * 节流：首条必记；此后位移 ≥[JUMP_M]（含任何回跳/换写入方导致的位置突变）
+ * 或间隔 ≥[THROTTLE_MS] 必记——行驶中约每 4~10s 一条面包屑，停车回跳瞬间
+ * 必然落日志。位移用平面近似（111320 m/°，诊断精度足够）。
+ */
+internal object FixLog {
+    private const val THROTTLE_MS = 10_000L
+    private const val JUMP_M = 100.0
+
+    private class State(var at: Long = 0L, var lat: Double = 0.0, var lng: Double = 0.0)
+
+    private val states = HashMap<String, State>()
+
+    /** @param tag 写入方标签（navi/engine/sys/mapLayer…）；[extra] 携带速度/provider 等 */
+    @Synchronized
+    fun log(tag: String, lat: Double, lng: Double, extra: String = "") {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val st = states.getOrPut(tag) { State() }
+        val first = st.at == 0L
+        val dtS = if (first) 0L else (now - st.at) / 1000L
+        val d = if (first) 0.0 else planarMeters(st.lat, st.lng, lat, lng)
+        if (!first && now - st.at < THROTTLE_MS && d < JUMP_M) return
+        st.at = now
+        st.lat = lat
+        st.lng = lng
+        android.util.Log.i(
+            "LocFix", "$tag fix=$lat,$lng dt=${dtS}s d=${d.toInt()}m $extra"
+        )
+    }
+
+    /** 两点平面近似距离（米）。 */
+    private fun planarMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+        val dLat = (lat2 - lat1) * 111_320.0
+        val dLng = (lng2 - lng1) * 111_320.0 * kotlin.math.cos(Math.toRadians(lat2))
+        return kotlin.math.hypot(dLat, dLng)
+    }
+}
+
+/**
  * 系统 LocationManager 聚合助手：注册全部可用 provider（GPS/网络/FUSED），
  * 室内网络兜底、室外 GPS 精准；激活时回放 lastKnownLocation 快速出首个位置。
  */
@@ -43,6 +88,15 @@ object SystemLocations {
             if (seed) {
                 runCatching { lm.getLastKnownLocation(provider) }
                     .getOrNull()?.let { cached ->
+                        // 诊断：种子回放 = 一次性写入旧缓存（嫌疑之一），带 provider 与 fix 年龄留痕
+                        runCatching {
+                            val ageS = (android.os.SystemClock.elapsedRealtimeNanos() -
+                                cached.elapsedRealtimeNanos) / 1_000_000_000
+                            android.util.Log.i(
+                                "LocFix",
+                                "seed provider=$provider fix=${cached.latitude},${cached.longitude} age=${ageS}s"
+                            )
+                        }
                         android.os.Handler(context.mainLooper).postDelayed({
                             runCatching { listener.onLocationChanged(cached) }
                         }, 600L)
@@ -109,6 +163,13 @@ fun systemGpsSource(context: Context): LocationSource {
     return object : LocationSource {
         private var listener: LocationSource.OnLocationChangedListener? = null
         private val sysListener = LocationListener { location ->
+            // 诊断：地图 SDK 定位层写入方（蓝点），转换后留痕（与 engine/sys 同 GCJ 基准）
+            runCatching {
+                val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
+                    location.latitude, location.longitude
+                )
+                FixLog.log("mapLayer", gcj.lat, gcj.lng, "provider=${location.provider}")
+            }
             listener?.onLocationChanged(SystemLocations.toAMapLocation(location))
         }
 

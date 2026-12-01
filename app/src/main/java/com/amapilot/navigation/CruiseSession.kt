@@ -190,6 +190,11 @@ object CruiseSession {
                     this.roadBearing = location.bearing
                 }
             }
+            // 诊断：巡航系统 GPS 兜底写入方（引擎停更 >3s 才走到这里）
+            com.amapilot.map.FixLog.log(
+                "sys", gcj.lat, gcj.lng,
+                "provider=${location.provider} fresh=$fresh"
+            )
             _state.value = speedKmh?.let { v -> _state.value.copy(speedKmh = v) } ?: _state.value
             val injected = android.location.Location(location).apply {
                 latitude = gcj.lat
@@ -290,6 +295,12 @@ object CruiseSession {
                 // 引擎平滑（路匹配）位置流活跃标记：系统 GPS 据此让位 _location
                 lastEngineLocAt = System.currentTimeMillis()
                 _location.value = location
+                // 诊断：巡航引擎写入方；与 sys 交错即仲裁翻转现场（含停车回跳）
+                location.coord?.let { c ->
+                    com.amapilot.map.FixLog.log(
+                        "engine", c.latitude, c.longitude, "spd=${location.speed}"
+                    )
+                }
             }
 
             override fun onNaviInfoUpdate(info: NaviInfo) {
