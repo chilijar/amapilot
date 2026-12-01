@@ -212,6 +212,12 @@ class MainActivity : ComponentActivity() {
                 }
                 val favRepo = remember { FavoriteRepository(this) }
                 var favorites by remember { mutableStateOf(favRepo.load()) }
+                // 导入备份后刷新收藏：主 UI 常驻组合，上面的 remember 快照是导入前
+                // 的旧值；Settings 屏导入只写 prefs + 递增 favCheckTick，没有这条
+                // 就要等增删操作或 Activity 重建才可见（「导入后过一会儿才显示」）
+                androidx.compose.runtime.LaunchedEffect(favCheckTick) {
+                    favorites = favRepo.load()
+                }
                 var navigating by remember { mutableStateOf(false) }
                 var navigateDest by remember { mutableStateOf<com.amap.api.maps.model.LatLng?>(null) }
                 var navigateDestName by remember { mutableStateOf("") }
