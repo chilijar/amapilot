@@ -224,9 +224,21 @@ fun MapScreen(
         onDispose { headingSensor.stop() }
     }
 
+    // 最近一次 fix 的 GPS course 是否有效：无效（静止/网络 fix，bearing 0）时
+    // 传感器航向实时驱动扇形——否则室内无 fix 扇形冻结，「静止时也有方向」的
+    // 设计意图落空（实现缺口：heading 流此前只在 fix 到达瞬间被采样一次）
+    var fixBearingValid by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        headingSensor.heading.collect { h ->
+            if (h != null && !fixBearingValid) beamOverlay?.bearing = h
+        }
+    }
+
     /** 每个 GPS fix 更新自绘定位视觉：精度圈、方向扇形、圆点。 */
     fun updateLocationOverlays(latLng: LatLng, accuracy: Float, bearing: Float) {
         headingSensor.location = latLng.latitude to latLng.longitude
+        // GPS course 有效性记录：驱动传感器实时扇形的让位窗口
+        fixBearingValid = bearing in 0.1f..359.9f
         // 精度圈与方向扇形共用同一半径（GPS 精度过高时取下限，保证可见）
         val radius = maxOf(if (accuracy > 0f) accuracy.toDouble() else 0.0, 25.0)
         val circle = accuracyCircle
