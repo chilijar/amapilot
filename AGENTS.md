@@ -333,20 +333,23 @@ ABI 而不提取高德 ARM-only 库 → 地图渲染 `UnsatisfiedLinkError`。�
   `android:extractNativeLibs="${extractNativeLibs}"` placeholder）：
   `debug` = `true`（压缩 + PM 提取到磁盘，模拟器转译链依赖）；
   `release` = `true`（GitHub/侧载 APK，压缩 ~80MB）；
-  `play` = `false`（`bundlePlay` 出 AAB 上传 Play，`initWith(release)` 继承全部
-  发布配置，仅 so 形态不同——Play 端设备 APK so 未压缩 STORED + mmap。
-  **Play 上传只能用 bundlePlay 的 AAB，勿用 bundleRelease**：后者 manifest=true
-  会让 Play 设备 APK 恢复压缩 so，差分失效）。
+  `play` = **`true`（2026-12 回退）**（`bundlePlay` 出 AAB 上传 Play，`initWith(release)`
+  继承全部发布配置；so 形态与 release 相同 = 解压式。
+  **Play 上传只能用 bundlePlay 的 AAB，勿用 bundleRelease**：保持变体职责清晰，
+  便于日后单独调整 Play 渠道形态）。
   **勿改回全局 DSL `packaging.jniLibs.useLegacyPackaging` 分流**：
   它是 namespace 级，混合构建会把所有变体带偏（2026-11 实证翻车）；AGP 8.13
   在 DSL 未设时以 manifest 属性驱动打包。
-- play 未压缩 = Play file-by-file 差分补丁只对未压缩文件高效：SDK so 字节不变
-  时更新流量趋近于零（此前「每次全量 ~80MB」的主因即压缩 so 无法逐文件 patch；
-  bundletool 从 play AAB 生成的设备 APK 已验证 5 个大 so 全 STORED + manifest
-  false）。代价 = Play 渠道首次下载增大（so 压缩 38MB → 原始 ~93MB 传输）。
-  AAB 文件内部 so 仍 DEFLATED 只是上传格式，Play 端按 manifest 重新生成设备 APK。
-- 保持差分收益的纪律：SDK 版本不动（md5 pin）、少升 AGP/Gradle/Kotlin（重排全部
-  dex = 一次大更新）、资源增量式增删。
+- **play 曾试过 `false`（so 未压缩 STORED + mmap，0.23.2~0.23.3）→ 真车引擎定位流
+  死火已回退**：导航冻在起点 / 巡航停车回网络锚点；指纹 = `libapssdk.so`（高德定位
+  native 库）APK 内 mmap 直跑时自校验失败静默降级（GPS native 管线死、Java/HTTP
+  网络定位活）；模拟器 GPS 管线实测正常 = 摸不到出问题的融合路径。代价 = Play
+  file-by-file 差分补丁只对未压缩文件高效，回退后 SDK so 字节不变也得全量下载
+  （~80MB）；**高德官方确认 libapssdk 兼容未解压 so 前勿再切回 false**，切回前
+  必须真车回归导航/巡航定位。AAB 文件内部 so 仍 DEFLATED 只是上传格式，Play 端
+  按 manifest 重新生成设备 APK。
+- 差分收益的其他纪律（形态回退后仅对代码/资源部分生效）：SDK 版本不动（md5 pin）、
+  少升 AGP/Gradle/Kotlin（重排全部 dex = 一次大更新）、资源增量式增删。
 
 ### UI 验证方式
 

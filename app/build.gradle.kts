@@ -74,14 +74,15 @@ android {
         }
         create("play") {
             // Play 商店专用变体：bundlePlay 出 AAB（initWith 继承 release
-            // 全部构建配置，仅 so 交付形态不同）——manifest extractNativeLibs
-            // =false，Play 端生成的设备 APK so 未压缩（STORED + 系统 mmap）。
-            // Play 的 file-by-file 差分补丁只对未压缩文件高效，SDK so 字节
-            // 不变时更新流量趋近于零（等效「只更新代码」；此前全量 ~80MB
-            // 更新的主因即压缩 so 无法逐文件 patch）；代价 = 首次下载增大
-            // （so 压缩 38MB → 原始 ~93MB 传输）
+            // 全部构建配置）。so 形态与 release 相同 = 解压式（extractNativeLibs
+            // =true）——2026-12 真车回归：0.23.2 起 Play 包 so 改 mmap 后引擎
+            // 定位流死火（导航冻在起点 / 巡航停车回网络锚点），指纹指向
+            // libapssdk.so（高德定位 native 库）在 APK 内 mmap 直跑时自校验
+            // 失败静默降级（模拟器 GPS 管线正常 = 出问题的是模拟器测不到的
+            // 融合路径）。回退解压式 = 放弃 Play 差分更新收益（SDK so 字节
+            // 不变也得全量下载）；高德确认兼容未解压 so 前勿切回 false。
             initWith(getByName("release"))
-            manifestPlaceholders["extractNativeLibs"] = "false"
+            manifestPlaceholders["extractNativeLibs"] = "true"
         }
         debug {
             // 模拟器 workaround 勿动（AGENTS.md「ABI 说明」三件套之一）：

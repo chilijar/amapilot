@@ -147,24 +147,27 @@ A: 确认安装来源为 Play（`adb shell dumpsys package com.amapilot | grep i
 **Q: 以后更新版本？**
 A: 修改版本号 → `./gradlew bundlePlay` → 上传新 AAB → 测试员在 Play 商店直接更新。
 
-## 更新体积与 Play 差分（2026-11 起）
+## 更新体积与 Play 差分（2026-12 回退）
 
-app 用**两个发布变体**区分 so 交付形态（高德 SDK so 原始 ~93MB）：
+app 用**两个发布变体**区分发布渠道（高德 SDK so 原始 ~93MB）：
 
 | 变体 | 产物 | so 形态 | 用途 |
 |---|---|---|---|
 | `release`（`assembleRelease`） | APK | 压缩 + 提取式，~80MB | GitHub Release 附件 / 侧载 |
-| `play`（`bundlePlay`） | AAB | manifest `extractNativeLibs=false` → Play 设备 APK 未压缩 mmap | Play 上传 |
+| `play`（`bundlePlay`） | AAB | **压缩 + 提取式（与 release 相同）** | Play 上传 |
 | `debug`（`assembleDebug`） | APK | 压缩 + 提取式 | 模拟器转译链 workaround |
 
-- Play 的 file-by-file 差分补丁只对未压缩文件高效；上传 play AAB 后 SDK so 字节
-  不变，测试员更新时几乎不重新下载这部分——等效「只更新代码」。此前每次全量
-  ~80MB 的主因就是压缩 so 无法逐文件 patch。
-- 代价：**Play 渠道首次安装下载变大**（so 未压缩传输，~135MB）。
-- AAB 文件内部 so 仍是压缩的（省上传带宽）；Play 端按 manifest 的
-  `extractNativeLibs=false` 重新生成未压缩设备 APK（bundletool 本地已验证）。
-- ⚠️ **Play 上传只能用 `bundlePlay` 的 AAB**：`bundleRelease` 产出的 AAB 带
-  `extractNativeLibs=true`，会让 Play 设备 APK 恢复压缩 so，差分优化失效。
+- **2026-12 回退说明**：0.23.2~0.23.3 曾把 play 变体设为
+  `extractNativeLibs=false`（Play 设备 APK so 未压缩 mmap，换 file-by-file 差分
+  更新收益）→ 真车引擎定位流死火：导航冻在起点 / 巡航停车回网络锚点。指纹 =
+  `libapssdk.so`（高德定位 native 库）在 APK 内 mmap 直跑时自校验失败静默降级
+  （GPS native 管线死、Java/HTTP 网络定位活；模拟器 GPS 管线正常，摸不到出问题
+  的融合路径）。**高德官方确认兼容未解压 so 前勿切回 false**，切回前必须真车
+  回归导航/巡航定位。
+- 回退后 Play 更新恢复全量下载（SDK so 字节不变也无法逐文件 patch，~80MB 级）；
+  首次安装回到压缩传输体积（~80MB 级，优于未压缩时期的 ~135MB）。
+- ⚠️ **Play 上传仍只走 `bundlePlay` 的 AAB**：变体职责保持清晰（initWith 继承
+  release 全部发布配置），日后若恢复差分形态只动这一个变体。
 
-保持差分收益：高德 SDK 版本不动（md5 pin）、少升 AGP/Gradle/Kotlin（工具链变化重排
-全部 dex = 触发一次大更新）、资源尽量增量式增删。
+减小更新流量的其他纪律：高德 SDK 版本不动（md5 pin）、少升 AGP/Gradle/Kotlin
+（工具链变化重排全部 dex = 触发一次大更新）、资源尽量增量式增删。
