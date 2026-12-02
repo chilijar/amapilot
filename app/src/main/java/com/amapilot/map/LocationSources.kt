@@ -6,6 +6,12 @@ import android.location.LocationListener
 import android.location.LocationManager
 import com.amap.api.location.AMapLocation
 import com.amap.api.maps.LocationSource
+import com.amapilot.auto.CarSensorRelay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * 位置写入方诊断日志（进程级单例，按写入方标签独立节流）。
@@ -186,6 +192,65 @@ fun systemGpsSource(context: Context): LocationSource {
         }
 
         override fun deactivate() {
+            SystemLocations.cancel(appContext, sysListener)
+            listener = null
+        }
+    }
+}
+
+/**
+ * 车源优先的地图定位层：AA 车机 GPS（车顶天线，经 [CarSensorRelay]）新鲜时优先，
+ * 其余情况与 [systemGpsSource] 行为完全一致——未连车机/宿主不支持/车型未回传/
+ * 车流停更超时，流即 null 化，系统多 provider 聚合原样兜底（启动+运行双层退化）。
+ *
+ * 仲裁规则：车源活跃（[CarSensorRelay.location] 非 null）时系统 fix 静默让位
+ * （车天线精度/多径优于舱内手机）；车源过期后下一拍系统 fix 自动接管。
+ * 蓝点写入方经 FixLog 以 provider=carhw / provider=<系统名> 留痕。
+ */
+fun carAwareGpsSource(context: Context): LocationSource {
+    val appContext = context.applicationContext
+    return object : LocationSource {
+        private var listener: LocationSource.OnLocationChangedListener? = null
+        private var carActive = false
+        private var scope: CoroutineScope? = null
+        private val sysListener = LocationListener { location ->
+            if (carActive) return@LocationListener // 车源活跃：系统 fix 让位
+            // 诊断：地图 SDK 定位层写入方（蓝点），转换后留痕（与 engine/sys 同 GCJ 基准）
+            runCatching {
+                val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
+                    location.latitude, location.longitude
+                )
+                FixLog.log("mapLayer", gcj.lat, gcj.lng, "provider=${location.provider}")
+            }
+            listener?.onLocationChanged(SystemLocations.toAMapLocation(location))
+        }
+
+        override fun activate(onLocationChangedListener: LocationSource.OnLocationChangedListener) {
+            listener = onLocationChangedListener
+            SystemLocations.request(appContext, sysListener)
+            // 车流收集恒注册（连上车机随时升源）；null = 不可用/过期，仅清让位标记
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
+                it.launch {
+                    CarSensorRelay.location.collect { carFix ->
+                        carActive = carFix != null
+                        carFix ?: return@collect
+                        runCatching {
+                            val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
+                                carFix.latitude, carFix.longitude
+                            )
+                            FixLog.log("mapLayer", gcj.lat, gcj.lng, "provider=carhw")
+                        }
+                        // 主线程转发（与系统源 mainLooper 回调同基准）
+                        listener?.onLocationChanged(SystemLocations.toAMapLocation(carFix))
+                    }
+                }
+            }
+        }
+
+        override fun deactivate() {
+            scope?.cancel()
+            scope = null
+            carActive = false
             SystemLocations.cancel(appContext, sysListener)
             listener = null
         }

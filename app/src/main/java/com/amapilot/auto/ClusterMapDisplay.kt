@@ -21,7 +21,7 @@ import com.amap.api.maps.model.MarkerOptions
 import com.amap.api.maps.model.MyLocationStyle
 import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
-import com.amapilot.map.systemGpsSource
+import com.amapilot.map.carAwareGpsSource
 import com.amapilot.navigation.AutoZoom
 import com.amapilot.navigation.CruiseSession
 import com.amapilot.navigation.NaviSession
@@ -301,7 +301,7 @@ class ClusterMapPresentation(outerContext: Context, display: android.view.Displa
             map.uiSettings.isCompassEnabled = false
             map.uiSettings.isScaleControlsEnabled = false
         }
-        runCatching { map.setLocationSource(systemGpsSource(context)) }
+        runCatching { map.setLocationSource(carAwareGpsSource(context)) }
         map.myLocationStyle = MyLocationStyle()
             .myLocationType(MyLocationStyle.LOCATION_TYPE_SHOW)
             .myLocationIcon(transparentDescriptor(context))

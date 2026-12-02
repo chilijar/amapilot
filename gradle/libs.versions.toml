@@ -23,6 +23,7 @@ androidx-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-toolin
 androidx-material3 = { group = "androidx.compose.material3", name = "material3" }
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
 car-app = { group = "androidx.car.app", name = "app", version.ref = "carApp" }
+car-app-projected = { group = "androidx.car.app", name = "app-projected", version.ref = "carApp" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

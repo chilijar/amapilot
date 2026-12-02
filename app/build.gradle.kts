@@ -135,6 +135,9 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.car.app)
+    // 投影（Android Auto）宿主的 CarHardwareManager 实现（车机 GPS/车速）；
+    // 缺它 getCarService(CarHardwareManager) 抛 IllegalStateException
+    implementation(libs.car.app.projected)
     // 高德一体包（官网 2026-09：Navi/3DMap 11.3.100 + Search 9.8.1 + Location
     // 11.3.101，16KB 对齐）。SDK 二进制不入库（高德协议 4.12.8 再分发限制，
     // 见 docs/OPEN_SOURCE_COMPLIANCE.md），由 scripts/fetch-amap-sdk.sh 拉取；

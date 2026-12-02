@@ -66,7 +66,6 @@ import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.MyLocationStyle
 import com.amap.api.maps.model.PolylineOptions
 import com.amapilot.map.animateCameraTo
-import com.amapilot.map.systemGpsSource
 import com.amapilot.ui.components.SpeedRing
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll

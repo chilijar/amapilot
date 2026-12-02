@@ -357,8 +357,9 @@ fun MapScreen(
                     if (cur == null || farApart(cur, seed)) moveCamera(update)
                     else animateCameraTo(update, RETURN_BROWSE_ANIM_MS)
                 }
-                // 自定义定位源：系统 GPS 直读，绕开 AMap 定位 SDK（模拟器海外权益拦截）
-                setLocationSource(systemGpsSource(context))
+                // 自定义定位源：系统 GPS 直读绕开 AMap 定位 SDK（模拟器海外权益拦截）；
+                // AA 车机 GPS（车顶天线）可用时优先，不可用/断供回落系统源
+                setLocationSource(carAwareGpsSource(context))
                 myLocationStyle = style
                 isMyLocationEnabled = true
                 setOnMyLocationChangeListener { location ->

@@ -67,6 +67,7 @@ app/src/main/java/com/amapilot/
 │   ├── CarSettingsScreen.kt # 设置半屏
 │   ├── CarSearchScreen.kt  # 宿主 SearchTemplate 搜索屏
 │   ├── CarSearchRelay.kt   # 手机输入 → 车机搜索中继
+│   ├── CarSensorRelay.kt   # AA 车机 GPS/车速中继（CarHardwareManager；双层退化回落手机 GPS）
 │   ├── TripPusher.kt       # 仪表盘/HUD 行程推送（updateTrip：Trip 构建 + 内容变化节流，进程级单例）
 │   ├── ClusterNavigationSession.kt # 仪表板屏会话/屏（Cluster Display API：裸 NavigationTemplate）
 │   ├── ClusterMapDisplay.kt # 仪表板屏自绘管线（第二 VD + 第二 MapView：地图/路线/车箭头）
@@ -226,10 +227,53 @@ app/src/main/java/com/amapilot/
   航向中值窗 2s + 32°/s 步进帽。稳态短路（目标未变不重发）。俯仰 70°，低速临近机动
   （≤500m 坡道 × ≤30km/h）上抬 55°（`maneuverLiftTilt`）。调试：
   `amapilot_follow_anim_ms` / `amapilot_car_tilt`（10s 缓存）。
+- **AA 闪断重连 = 相机吸附到「活位置」**（`onSurfaceReattached`，用户真车症状
+  「回到断开前位置再跳到当前」的修复）：断开期间 `mapView.onPause` 冻结引擎相机在断开
+  瞬间；重连若直接刷冻结位（软闪断 = 闪一帧旧位；**硬闪断** = 宿主销毁 CarAppService →
+  `resetCarState` 停巡航、relay 停 → 旧代码连刷都不刷，旧画面挂到新屏 ticker 首拍
+  （1.5s 延迟）之后，且跳变过滤器把新位置连丢数拍——stale 流交错重置 streak，
+  丢拍可远超 3 次 = 旧位长挂）。修复 = Surface 重挂时经 `liveFollowFix` 瞬移吸附：
+  **活跃**会话流（须 isActive 门控——stop 后 StateFlow 残留断开前旧值，直接取会复现
+  症状）→ 车机 GPS（relay）→ 系统 lastKnown（GCJ；真机 GMS 恒跟踪=当前位）→ 冻结位
+  兜底；吸附前重置跳变过滤器（`lastPosTimeMs=0`+`posSkipStreak=0`，断流恢复语义勿
+  让 300m/10s 规则丢掉吸附拍）。仪表屏独立 followTick 常驻 handler，断连期间照跑，无此
+  病灶。DHU 验证：断连期 `adb emu geo fix` 移位（模拟器无人监听时 lastKnown 不更新=
+  测试局限，真机不受影响；需 MainActivity 在前台监听 GPS 才能模拟新鲜 lastKnown）→
+  重连首拍日志 `reattach snap to live fix (<GCJ>)` 即修复生效。
 - **v11 行为差异（全部必守）**：①引擎 GPS 不随 startNavi 隐式启动 → 导航/巡航都必须显式
   `startGPS()`，`stop()` 对称 `stopGPS()`；②搜索+定位模块隐私静态独立于 maps，须
   分别 `updatePrivacy*`（`AmapPrivacy.assert`）；③带 location+距离排序的关键字搜索退化
   为周边搜 → 主搜索用 city+cityLimit 恢复全城。
+- **AA 车机 GPS/车速 = CarHardwareManager（投影可用、逐车型可用性不同）**：Car App
+  Library `hardware.info` 包（AA 6.7+，`RequiresCarApi(3)`，CarInfo/CarValue 带
+  `@ExperimentalCarApi` 须 `@OptIn`）：`CarSensors.addCarHardwareLocationListener`
+  （车顶天线 GPS，WGS84 原值）、`CarInfo.addSpeedListener`（车表 raw m/s，勿用 display
+  值——刻意调高不作超速判据）。status UNIMPLEMENTED/UNAVAILABLE 必须处理（很多车不回传）。
+  **两处硬前提（缺一即抛，均已实证）**：①基础 `androidx.car.app:app` 工件不含实现——
+  必须加 `app-projected` 依赖，否则 `getCarService(CarHardwareManager)` 抛
+  `IllegalStateException: not configured`；②车速监听需 manifest 声明
+  `com.google.android.gms.permission.CAR_SPEED`（GMS 定义、protectionLevel=dangerous，
+  装后需运行时授予；缺声明/未授予 → `SecurityException` → 车速路静默回落系统 GPS。
+  真机由谁自动授予未验，留真车回归观察）。位置监听无额外权限（FINE_LOCATION 已有）。
+  进程级单例 `auto/CarSensorRelay.kt` 中继（`NavigationSession` ON_START/ON_STOP 启停），
+  **三层保护（DHU 全链实测）**：
+  - 启动：宿主老/接口抛/车型未回传 = 流恒 null，全端回落手机系统 GPS，零行为差异；
+  - 运行：停更 >8s watchdog 置 null（实测 8.2~8.9s 触发），消费端即时回落，数据回来自动升回；
+  - 闪断自愈：AA 静默复位（双 bind/resetHosts，无 ON_STOP/ON_START 可挂——HostDispatchHealer
+    同族问题）会吞宿主侧监听注册——「曾收到数据但停更 >15s」→ 退避 10s remove+add 重挂
+    （上限 10 次防噪音、数据恢复清零；重挂会触发宿主重推初始回调 = 通道真正重新武装，
+    实测 16s 触发、重挂后数据立即恢复）。正常闪断走 ON_STOP/ON_START 的 stop/start 重建
+    （幂等 + 代际围栏防 stop 后在途回调竞写清空的流）。消费点：地图定位层
+  `carAwareGpsSource`（车源优先，已替换 MapScreen/
+  车机/仪表三屏的 systemGpsSource；TBT/巡航屏仍各自引擎/会话源）、巡航速度
+  （`CruiseSession` 车表优先于系统 GPS speed）、算路起点兜底
+  （`CarRouteStarter.currentLocation`）。AMapNavi 引擎位置注入口仅 `setExtraGPSData`
+  （巡航在用），TBT 引擎流不可注入勿尝试。**DHU 2.0 实测边界（AA 17.8 宿主）**：
+  位置通道完整可用——`location <lat> <lng> [acc_m] [alt_m] [speed_m/s] [bearing_deg]`
+  全参数透传（含 speed/bearing）；Speed 独立通道（`speed <m/s>` 命令）**不推数据**
+  （仅会话启动时一拍 status=UNKNOWN/raw=null，`fuel`/`odometer` 同哑）——车速通道
+  只有真车能验。LocFix 诊断：`car` 标签（acc/spd/brg）+ mapLayer `provider=carhw`；
+  `CarSensorRelay` 首条车速回调留 3 次诊断日志。
 - **分享路径竞态**：`NaviSession.start` 可能先于算路回调（paths=[]），v11 引擎不会在
   迟到算路后自启 → isActive 悬空 = 幽灵导航（0/0）。自愈：`naviRunning` 标记 + 算路
   成功回调补 `startNavi` + 悬空态失败 `stop()`。key 注入收敛到 `AmapilotApp.onCreate`；
@@ -406,7 +450,10 @@ ABI 而不提取高德 ARM-only 库 → 地图渲染 `UnsatisfiedLinkError`。�
 2. `pm enable` FirstActivityImpl / VnLaunchPadActivity（manifest 默认禁用）
 3. 补运行时权限 + 通知监听器（`cmd notification allow_listener`，注意 `$` 转义）
 4. force-stop 后重拉 `DeveloperHeadUnitNetworkService`（**失败会话后服务楔死**）；
-   **netstat 验证 5277 起来再继续**
+   **netstat 验证 5277 起来再继续**。**AA 17.8+ 无此组件（8.1 时代）**：改走 UI——
+   AA 设置页（`adb shell am start -a com.google.android.projection.gearhead.SETTINGS`）
+   滚到底连点「Version」10 次解锁开发者模式（确认弹窗 OK）→ ⋮ 菜单出现
+   「Start head unit server」点击即监听 5277（解锁/开关态持久，重装 AA 才丢）
 5. `adb forward tcp:5277`（重启即丢）
 6. AA 设置页置前台（Android 14 BAL 豁免：首连要求 AA 有可见窗口）
 7. 启 DHU（见下）

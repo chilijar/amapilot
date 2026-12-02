@@ -13,6 +13,8 @@
     <uses-permission android:name="androidx.car.app.ACCESS_SURFACE" />
     <!-- PlaceListMapTemplate/MapTemplate 等地图类模板必需（宿主校验，缺失即 SecurityException 崩溃） -->
     <uses-permission android:name="androidx.car.app.MAP_TEMPLATES" />
+    <!-- AA 投影车机车速表（CarInfo.addSpeedListener）：宿主硬校验，缺失即 SecurityException -->
+    <uses-permission android:name="com.google.android.gms.permission.CAR_SPEED" />
 
     <!-- so 提取/压缩开关：buildType placeholder 注入（debug/release=true 压缩+提取式，
          前者是模拟器转译链依赖；play=false 未压缩 mmap，Play 差分更新生效，见

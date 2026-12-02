@@ -143,6 +143,17 @@ object CruiseSession {
                     )
                 }
             }
+            // 真机：车速表（AA 车机经 CarSensorRelay）优先于系统 GPS speed——车表为
+            // 轮速/脉冲原始值，精度与平稳性优于 GPS 多普勒；车源不可用/停更时流
+            // null 化（registerGpsStats 内让位解除），速度自动回落系统 GPS。
+            if (speedFromGps) {
+                it.launch {
+                    com.amapilot.auto.CarSensorRelay.speedMps.collect { mps ->
+                        mps ?: return@collect
+                        _state.value = _state.value.copy(speedKmh = (mps * 3.6f).toInt())
+                    }
+                }
+            }
         }
     }
 
@@ -151,7 +162,8 @@ object CruiseSession {
      * - network 粗定位仅在精定位停更 [COARSE_LOC_BACKOFF_MS] 后兜底（交错写入会大跳）；
      * - 引擎位置流活跃时系统 GPS 只更新速度、位置让位；引擎停更 [ENGINE_LOC_STALE_MS]
      *   才兜底 `_location`（防双写交替跳变）；
-     * - 速度独家取系统 GPS（m/s→km/h），不混引擎 NaviInfo。
+     * - 速度：AA 车机车速表（[com.amapilot.auto.CarSensorRelay]）优先（start 内独立
+     *   collector 写入），车源活跃时本监听器的系统 GPS speed 让位；断供回落系统 GPS。
      */
     private fun registerGpsStats(appContext: Context, navi: AMapNavi) {
         locationManager =
@@ -166,11 +178,16 @@ object CruiseSession {
                 // 精定位活跃：忽略粗定位 fix（大跳变来源）
                 return@LocationListener
             }
-            // 速度（真机独家来源）：系统 GPS speed 单位确定 m/s → km/h；CRUISE 态
+            // 速度（真机）：车速表优先（CarSensorRelay 独立 collector 在写）——车源
+            // 活跃时这里让位；系统 GPS speed 兜底（m/s→km/h 单位确定）。CRUISE 态
             // 引擎 NaviInfo.currentSpeed 不可靠（恒 0）。seed 回放的旧 fix 须过滤
             val fresh = android.os.SystemClock.elapsedRealtimeNanos() -
                 location.elapsedRealtimeNanos < SPEED_FRESH_NS
-            val speedKmh = if (fresh) (location.speed * 3.6f).toInt() else null
+            val speedKmh = when {
+                com.amapilot.auto.CarSensorRelay.speedMps.value != null -> null
+                fresh -> (location.speed * 3.6f).toInt()
+                else -> null
+            }
             // 引擎位置流活跃：仅更新速度，位置让位（防双写交替跳）
             if (now - lastEngineLocAt < ENGINE_LOC_STALE_MS) {
                 speedKmh?.let { v -> _state.value = _state.value.copy(speedKmh = v) }

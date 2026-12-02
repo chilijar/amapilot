@@ -101,11 +101,19 @@ object CarRouteStarter {
     private fun formatDist(m: Int): String =
         if (m >= 1000) String.format("%.1f 公里", m / 1000.0) else "$m 米"
 
-    /** 当前位置：巡航/导航会话位置优先，退回系统 GPS 最近定位，再退回系统融合
-     *  最近定位（室内无 GPS fix 时 lastKnown 为 null）。 */
+    /** 当前位置：巡航/导航会话位置优先，退回车机 GPS（AA 车顶天线，会话未起时
+     *  也可能已有 fix），再退回系统 GPS 最近定位，最后系统融合最近定位（室内无
+     *  GPS fix 时 lastKnown 为 null）。 */
     private fun currentLocation(context: Context): LatLng? {
         (CruiseSession.location.value ?: NaviSession.location.value)?.coord?.let {
             return LatLng(it.latitude, it.longitude)
+        }
+        // 车机 GPS（WGS84 → GCJ-02）：CarSensorRelay 保证新鲜度，过期即为 null
+        com.amapilot.auto.CarSensorRelay.location.value?.let { fix ->
+            val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
+                fix.latitude, fix.longitude
+            )
+            return LatLng(gcj.lat, gcj.lng)
         }
         // 显式权限检查（lint MissingPermission 不识别 runCatching 兜底）
         val granted = androidx.core.content.ContextCompat.checkSelfPermission(

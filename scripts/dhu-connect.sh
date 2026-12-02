@@ -67,15 +67,23 @@ done
 "$ADB" shell "cmd notification allow_listener '$GH/com.google.android.gearhead.notifications.SharedNotificationListenerManager\$ListenerService'" 2>/dev/null || true
 
 # 4) 重启 head unit server（失败会话后服务会楔死，必须 force-stop 重拉）
+#    AA 17.8+ 没有 DeveloperHeadUnitNetworkService（8.1 时代组件，start 即报
+#    "not exported"）：改走 UI——AA 设置滚到底连点 Version 10 次解锁开发者模式
+#    → ⋮ 菜单「Start head unit server」（解锁/开关态持久，重装 AA 才丢）
 "$ADB" shell am force-stop "$GH"
 sleep 3
 "$ADB" shell am start-foreground-service \
-    -n "$GH/com.google.android.projection.gearhead.companion.DeveloperHeadUnitNetworkService"
+    -n "$GH/com.google.android.projection.gearhead.companion.DeveloperHeadUnitNetworkService" 2>/dev/null || true
 for i in $(seq 1 30); do
     "$ADB" shell "netstat -tln" 2>/dev/null | grep -q 5277 && break
     sleep 1
 done
-"$ADB" shell "netstat -tln" | grep -q 5277 || { echo "head unit server 未监听 5277"; exit 1; }
+if ! "$ADB" shell "netstat -tln" 2>/dev/null | grep -q 5277; then
+    echo "head unit server 未监听 5277"
+    echo "AA 17.8+：请手动开启 —— AA 设置页连点「Version」10 次解锁开发者模式，"
+    echo "然后 ⋮ 菜单点「Start head unit server」，再重跑本脚本"
+    exit 1
+fi
 
 # 5) 端口转发（模拟器重启即丢）
 "$ADB" forward tcp:5277 tcp:5277

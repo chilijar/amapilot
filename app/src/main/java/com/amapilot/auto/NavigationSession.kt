@@ -39,17 +39,24 @@ class NavigationSession : Session() {
             override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
                 android.util.Log.i("CarAppService", "session lifecycle ON_START -> carConnected=true")
                 CarMapControl.carConnected.value = true
+                // 车机 GPS/车速中继：接口不可用（宿主老/车型未回传）只记日志，
+                // 消费端原样回落手机系统 GPS（启动保护）
+                runCatching { CarSensorRelay.start(carContext) }
+                    .onFailure { android.util.Log.w("CarAppService", "CarSensorRelay.start failed", it) }
             }
 
             override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
                 android.util.Log.i("CarAppService", "session lifecycle ON_STOP -> carConnected=false")
                 CarMapControl.carConnected.value = false
+                // 停中继清流 = 全端即时回落手机 GPS（运行保护：断开不残留旧车 fix）
+                CarSensorRelay.stop()
             }
 
             override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) {
                 android.util.Log.i("CarAppService", "session lifecycle ON_DESTROY")
                 CarMapControl.carConnected.value = false
                 CarMapControl.carDarkMode.value = null
+                CarSensorRelay.stop()
             }
         })
         if (!NaviSession.isActive && !CruiseSession.isActive && !autoCruiseStarted) {

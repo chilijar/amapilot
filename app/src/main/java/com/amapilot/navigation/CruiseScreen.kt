@@ -42,7 +42,6 @@ import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.MapView
 import com.amap.api.maps.model.MyLocationStyle
 import com.amapilot.map.animateCameraTo
-import com.amapilot.map.systemGpsSource
 import com.amapilot.ui.components.SpeedRing
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch

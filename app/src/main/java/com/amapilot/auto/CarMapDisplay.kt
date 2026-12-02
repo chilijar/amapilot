@@ -23,7 +23,7 @@ import com.amap.api.maps.model.MarkerOptions
 import com.amap.api.maps.model.MyLocationStyle
 import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
-import com.amapilot.map.systemGpsSource
+import com.amapilot.map.carAwareGpsSource
 import com.amapilot.navigation.NaviSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1166,7 +1166,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             map.uiSettings.isCompassEnabled = false
             map.uiSettings.isScaleControlsEnabled = false
         }
-        runCatching { map.setLocationSource(systemGpsSource(context)) }
+        runCatching { map.setLocationSource(carAwareGpsSource(context)) }
         // SDK 图标/精度圈透明化：车机与手机同款自绘蓝箭头（车头朝上由相机 bearing 旋转）
         map.myLocationStyle = MyLocationStyle()
             .myLocationType(MyLocationStyle.LOCATION_TYPE_SHOW)
@@ -2203,15 +2203,90 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         pauseRendering()
     }
 
-    /** Surface 重挂：恢复渲染并刷新一帧相机/箭头（状态即拿即用，无冷启动）。 */
+    /** Surface 重挂：恢复渲染并把相机**瞬移吸附到活位置**（状态即拿即用，无冷启动）。
+     *  断开期间 [pauseRendering] 的 mapView.onPause() 会把引擎相机冻结在断开瞬间——
+     *  若直接刷冻结的 [lastLat]（软闪断：恰为当前，仅闪一帧旧位）尚可；硬闪断（宿主
+     *  重 bind 重建 CarAppService）时新 Presentation 的 lastLat=0 干脆不刷，旧画面要
+     *  挂到新屏 ticker 首拍（还有 1.5s 启动延迟）才跳 = 真车「回到断开前位置再跳
+     *  到当前位置」的根因。活位置优先级：导航/巡航会话（进程级，断开期间仍在跑）
+     *  → AA 车机 GPS（[CarSensorRelay]，WGS84）→ 冻结位兜底。 */
     fun onSurfaceReattached() {
         if (!CarMapControl.phoneForeground) resumeRendering()
-        if (mapLoaded && (lastLat != 0.0 || lastLng != 0.0)) {
-            // 用最近解算航向（传 0 会把视角甩回正北，箭头朝向跟着错）
-            moveCamera(lastLat, lastLng, lastHeading, lastSpeedKmh)
+        if (mapLoaded) {
+            val live = liveFollowFix()
+            if (live != null) {
+                // 重连吸附 = 真实重定位：重置跳变过滤器（断流恢复语义，勿让 300m/10s
+                // 规则把吸附拍丢掉——高速短断连可超阈值）
+                posSkipStreak = 0
+                lastPosTimeMs = 0L
+                moveCamera(live.lat, live.lng, live.bearing, live.speedKmh, live.maneuverRemain)
+                Log.i(TAG, "reattach snap to live fix (${live.lat},${live.lng})")
+            } else if (lastLat != 0.0 || lastLng != 0.0) {
+                // 无会话/车源可取（空闲态）：用最近解算航向（传 0 会把视角甩回正北）
+                moveCamera(lastLat, lastLng, lastHeading, lastSpeedKmh)
+            }
         }
         Log.i(TAG, "presentation reattached, rendering=${!CarMapControl.phoneForeground}")
     }
+
+    /** 重连吸附位（与 ticker 同源语义）：**活跃**会话位置（GCJ，断开期间持续更新；
+     *  须按 isActive 门控——stop 后 StateFlow 残留断开前旧值，直接取会复现「回旧
+     *  位再跳当前」）→ 车机 GPS（WGS84 → GCJ-02，relay 保证新鲜度）→ 系统
+     *  lastKnown（GCJ）→ null。 */
+    private fun liveFollowFix(): FollowFix? {
+        val navi = NaviSession.isActive
+        val cruise = com.amapilot.navigation.CruiseSession.isActive
+        val loc = when {
+            navi -> NaviSession.location.value
+            cruise -> com.amapilot.navigation.CruiseSession.location.value
+            else -> null
+        }
+        if (loc?.coord != null) {
+            val c = loc.coord!!
+            val speedKmh = when {
+                navi -> NaviSession.state.value.speedKmh.toFloat()
+                cruise -> com.amapilot.navigation.CruiseSession.state.value.speedKmh.toFloat()
+                else -> 0f
+            }
+            val maneuverRemain = if (navi) {
+                NaviSession.state.value.stepRemainMeters.toFloat()
+            } else {
+                Float.MAX_VALUE
+            }
+            // 航向：引擎路匹配优先（与 ticker 取值一致），兜底最近解算航向
+            val bearing = when {
+                loc.roadBearing in 0.1f..359.9f -> loc.roadBearing
+                loc.bearing in 0.1f..359.9f -> loc.bearing
+                else -> lastHeading
+            }
+            return FollowFix(c.latitude, c.longitude, bearing, speedKmh, maneuverRemain)
+        }
+        CarSensorRelay.location.value?.let { fix ->
+            val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
+                fix.latitude, fix.longitude
+            )
+            val bearing = if (fix.bearing in 0.1f..359.9f) fix.bearing else lastHeading
+            return FollowFix(gcj.lat, gcj.lng, bearing, 0f, Float.MAX_VALUE)
+        }
+        // 系统 GPS lastKnown（GCJ）：硬闪断路径的兜底——宿主销毁链已停巡航/中继，
+        // 会话 StateFlow 冻结在断开前位置（P1），而手机 GPS 期间仍在走（lastKnown=
+        // 当前位 P2）。取 stale 会话值会精确复现「回旧位再跳当前」。
+        runCatching {
+            com.amapilot.map.SystemLocations.lastKnownGcj(context)
+        }.getOrNull()?.let { gcj ->
+            return FollowFix(gcj.latitude, gcj.longitude, lastHeading, lastSpeedKmh, Float.MAX_VALUE)
+        }
+        return null
+    }
+
+    /** 相机吸附参数包。 */
+    private data class FollowFix(
+        val lat: Double,
+        val lng: Double,
+        val bearing: Float,
+        val speedKmh: Float,
+        val maneuverRemain: Float
+    )
 
     /** **宿主表面尺寸变化**（多窗口/分屏切换）后的重新取景：VD 已 resize，但相机取景
      *  仍是旧宽高比下解算的结果。跟随态重跑 [moveCamera]（前推量与锚点随新尺寸重算）；
