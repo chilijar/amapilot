@@ -488,6 +488,28 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   `onCarConfigurationChanged`）；底图解析 = 设置覆盖 > 车辆态 > 手机 uiMode；DHU 控制台
   `day`/`night`/`daynight` 可作回归。
 
+### 车机音频通道
+
+- **AA 按音频 usage 分流，导航播报不会自动走导航通道**：车机端有多路独立音频汇——
+  媒体（音乐）、导航（guidance，车机自动压低其他音源）、语音搜索（语音助手，含反向
+  麦克风流）、电话、铃声、闹钟、通知。分流发生在**手机侧宿主**：播放的
+  `AudioAttributes` usage 是 `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE` → 导航流，
+  `USAGE_MEDIA` → 音乐流（AA 协议逆向实证：BetterAuto `AudioSinkChannel`/`CarAudio`，
+  guidance 流即"car plays over its other sources, lowering them"）。
+- **TTS 缺省 usage = USAGE_MEDIA**（AOSP `TextToSpeech.Engine.DEFAULT_STREAM =
+  STREAM_MUSIC`）：不显式声明导航 usage，播报会被当音乐混进媒体通道——无独立导航
+  音量、音乐不让路。**官方契约**（developer.android.com/training/cars/apps/navigation
+  「Provide audio guidance」）：`AudioFocusRequest` 用导航 usage +
+  `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`，播完归还。已落地 `VoiceSpeaker`：
+  `setAudioAttributes`（走客户端 mParams，`speak(…, null, …)` 经 `getParams(null)`
+  原样带上——AOSP 实证）+ utteranceId 匹配的焦点持有/归还（QUEUE_FLUSH 打断时
+  旧 onStop 不误放新播报的焦点）。
+- 语音助手走独立 voice-search 通道，与导航播报互不相干；DHU 控制台 `focus audio/
+  nav/video` 是模拟车端抢焦点（测我方反应），与通道划分是两回事。
+- 真车回归点：播报随车机「导航音量」独立调节、音乐自动压低（焦点让路 + 车端通道
+  混音双保险）；手机本地该 usage 仍映射媒体流，单机音量行为不变。焦点被拒/延迟
+  （他导航应用占用）时照常播报。
+
 ### 表面手势与模板派发
 
 - **裸 NavigationTemplate 派发 `SurfaceCallback.onClick` 与 `onScroll`**（坐标与车机
