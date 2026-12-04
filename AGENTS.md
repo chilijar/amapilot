@@ -290,8 +290,8 @@ app/src/main/java/com/amapilot/
 
 ### API Key 与签名
 
-- debug/release 共用 `keystores/release.keystore`（不入库；SHA1 `FD:D6:AF:…:68:D9`，
-  凭据见私有运维记录）。新克隆者自备 keystore 并为自己的 SHA1 申请 key：
+- debug/release 共用 `keystores/release.keystore`（不入库；本机 SHA1 与凭据记录见
+  `AGENTS.local.md`）。新克隆者自备 keystore 并为自己的 SHA1 申请 key：
   `keytool -genkeypair -v -keystore keystores/release.keystore -alias amapilot -keyalg RSA -keysize 2048 -validity 10000`
 - CI：签名走 secrets（`RELEASE_KEYSTORE_BASE64/PASSWORD`、`RELEASE_KEY_ALIAS`、
   `RELEASE_KEY_PASSWORD`），未配置产出 unsigned APK。
@@ -347,46 +347,21 @@ app/src/main/java/com/amapilot/
     触发（卡 25~30m）。到达/巡航回归走真机实跑，或 `amapilot_force_gps_navi 1` +
     `adb emu geo fix` 沿路线注入（勿瞬移，300m/10s 跳变滤波；重锚 ≤250m 逐跳桥接）。
 
-## 构建环境（本机）
+## 构建与调试环境
 
-> 换机器搭建模拟器 + DHU 全链路照 `docs/SIM_ENV_SETUP.md`（keystore/key 迁移、AVD、
+> **本机特有信息已按两级收集**：
+> - **amapilot 专属** → `AGENTS.local.md`（gitignored，本机独有，勿提交勿同步）：
+>   JDK/Android SDK 路径、AVD（`amapilot_test`）与模拟器启动命令、keystore SHA1、
+>   DHU 2.0/2.1 安装位置与宿主依赖等。加载机制：根目录 `opencode.json` 的
+>   `instructions` 引用该文件——本机存在则随 AGENTS.md 一并自动加载，其他机器/CI
+>   缺失即跳过，零副作用。
+> - **机器级跨仓库** → 全局 `~/.config/opencode/AGENTS.md`（仅本机，所有仓库生效）：
+>   WSL2/KVM、clash 代理、Gradle 镜像、unzip/pip 垫片、识图 subagent（vision）等。
+> 换机搭建模拟器 + DHU 全链路照 `docs/SIM_ENV_SETUP.md`（keystore/key 迁移、AVD、
 > AA 17.9 priv-app、特权白名单、faketime、连接链、故障速查）。AA17 特权白名单副本
 > 已入库：`scripts/privapp-permissions-androidauto-aa17.xml`。
-
-- JDK 17：本机为 conda 环境 `~/anaconda3/envs/amapilot-dev/lib/jvm`（构建前
-  `export JAVA_HOME=$HOME/anaconda3/envs/amapilot-dev/lib/jvm`；换机先 `ls` 确认）。
-- Android SDK：`~/android-sdk`（`local.properties` 的 `sdk.dir`）。`local.properties`
-  （gitignored）需含 `sdk.dir` 与 `AMAP_API_KEY`。
-- Gradle 8.13：services.gradle.org 直连不可用 → 腾讯镜像 zip 手动种入 wrapper 缓存
-  （`~/.gradle/wrapper/dists/gradle-8.13-bin/…`：zip + 解包 + `touch …-bin.zip.ok`）；
-  未改 git 内 wrapper properties，CI 不受影响。
-- 无 `unzip`/免密 sudo → `~/.local/bin/unzip` 是 python3 zipfile 垫片；非交互 shell
-  需 `export PATH=$HOME/.local/bin:$PATH`。
-- 联网走 clash 代理（`~/wsl_clash_proxy.sh` 导出 `host_ip:7890`）；git over SSH 需
-  `GIT_SSH_COMMAND="ssh -o ProxyCommand='nc -X connect -x ${host_ip}:7890 %h %p'"`；
-  Gradle JVM 不读 http_proxy → 用户级 `~/.gradle/gradle.properties` 写
-  `systemProp.http(s).proxyHost/Port`（host_ip 重启会变）；依赖走
-  `~/.gradle/init.d/mirrors.gradle` 阿里云镜像。
-- 本机 WSL2（Ubuntu 24.04，8 vCPU/7G，KVM 可用，用户已在 kvm 组）；日志/截图统一用 `~/tmp`。
-- 截图验证：主模型无多模态 → 委托 `vision` subagent（`~/.config/opencode/agents/vision.md`）；
-  兜底 = 纯 Python PNG 探针 `scripts/dhu-shot-inspect.py`（zlib 手解：ASCII 粗览/
-  --region 放大/--clusters 亮字簇）；uiautomator XML 仅 Android 侧可用。
-- DHU 宿主依赖：`libc++1-18 libc++abi1-18 libunwind-18`。
-- pip：系统 python 无 venv/ensurepip，用 tuna pip wheel 自举。
-
-### 模拟器
-
-```bash
-# x86_64 AVD，Google ARM 转译跑 arm64 应用
-# -writable-system 必带：AA 17.9 priv-app 装在 /product overlay，缺它重启即回到 stub
-sg kvm -c "$HOME/android-sdk/emulator/emulator -avd amapilot_test \
-  -writable-system -no-window -no-audio -gpu swiftshader_indirect -no-snapshot -no-boot-anim"
-```
-
-- adb：`export PATH=$HOME/android-sdk/platform-tools:$PATH`
-- 模拟器 `/tmp` 与宿主机无关；宿主机 `/tmp` 重启即清空
-- 冷启动可能 SystemUI ANR：`uiautomator dump` 后点 "Wait"
-- 注入 GPS：`adb emu geo fix <lng> <lat>`
+> 截图验证（通用兜底）：纯 Python PNG 探针 `scripts/dhu-shot-inspect.py`（zlib 手解：
+> ASCII 粗览/--region 放大/--clusters 亮字簇）；Android 侧 `uiautomator dump`。
 
 ### ABI 说明（重要 workaround，勿移除）
 
@@ -413,11 +388,6 @@ ABI 而不提取高德 ARM-only 库 → 地图渲染 `UnsatisfiedLinkError`。�
 - 差分收益的其他纪律（形态回退后仅对代码/资源部分生效）：SDK 版本不动（md5 pin）、
   少升 AGP/Gradle/Kotlin（重排全部 dex = 一次大更新）、资源增量式增删。
 
-### UI 验证方式
-
-- 首选 `vision` subagent（只读）：委托它 `read` 截图文件，输出转录/布局/颜色/状态。
-- 兜底：`scripts/dhu-shot-inspect.py`；Android 侧 `uiautomator dump`。
-
 ## 应用图标（已定稿）
 
 方案 B「双路汇聚 Pin」（AA 双道路 + 目的地 Pin）：
@@ -429,7 +399,7 @@ ABI 而不提取高德 ARM-only 库 → 地图渲染 `UnsatisfiedLinkError`。�
 - `drawable/ic_launcher_background.xml`：45° 渐变 `#4EA0FF → #173DA6`；
   adaptive icon（`mipmap-anydpi-v26/`，minSdk 26 无需 legacy PNG）。
 
-## Android Auto DHU 调试（本机已跑通）
+## Android Auto DHU 调试
 
 模拟器 + DHU 2.0 直连调试车机 UI（绕过 AA launcher 侧载限制）。一键脚本
 `scripts/dhu-connect.sh`，时偏移 preload 源码 `scripts/dhu-faketime.c`。从零搭建见
@@ -578,7 +548,8 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   显 tofu，非 app 问题）。富仪表板屏（app 自绘）= `DHU_CLUSTER_DISPLAY=1 DHU_BIN=<2.1 路径>
   scripts/dhu-connect.sh`（追加 `-c dhu-cluster-display.ini`，需 DHU 2.1+，见「仪表板屏自绘」）。
 - AA 虚拟显示存在时 `uiautomator dump` 报 `null root node` → 手机侧定位用
-  `adb exec-out screencap -p` + vision。负载 >15 时 system_server ANR 弹窗**双层叠加**
+  `adb exec-out screencap -p` + 识图判读（vision subagent / 兜底
+  `scripts/dhu-shot-inspect.py`）。负载 >15 时 system_server ANR 弹窗**双层叠加**
   （"Process system isn't responding"），此时输入也不分发，等负载回落再点 Wait(540,1297)。
 - AA17 车机屏 y400-480 = 宿主底部 dock（非应用区）；应用 Surface = y0-400（VD 800x400）。
 - 地图右下缩放胶囊/定位钮/指南针/比例尺 = **高德 MapView 自带控件**（非 AA）：`uiSettings`
@@ -700,7 +671,7 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   （`CarMapControl.pauseCarRendering` 同时暂停两块）。Surface 热换走 `VD.setSurface`，离屏
   绝不 onDestroy。诊断：`ClusterMapDisplay: follow:` 每 5s 一条（车位源/相机/箭头状态）。
 - **DHU 2.1 验证**：`sdkmanager --sdk_root=<独立目录> --channel=1 "extras;google;auto"`（2.0
-  没有 `displaytype`，本机装在 `~/tmp/dhu21-sdk`）；启动追加 `-c scripts/dhu-cluster-display.ini`
+  没有 `displaytype`；独立 SDK 目录，本机安装路径见 `AGENTS.local.md`）；启动追加 `-c scripts/dhu-cluster-display.ini`
   （= 样例 `config/cluster.ini` 的 `[display:cluster]`，可与 `instrumentcluster` 元数据窗同开）
   → 三个窗口：主屏 800×480、`[cluster]` 仪表板屏 400×400（样例 Margin 裁切所致；左下角黑块 +
   宿主 ✕ 是宿主件）、元数据仪表窗 600×600。`[cluster]` 窗用 `xwininfo -root -tree` 取 id +

@@ -67,8 +67,8 @@ AMAP_API_KEY=<高德 key>
 
 ### 2.2 `keystores/release.keystore`（**关键，别重新生成**）
 
-高德 key 绑定的是这个 keystore 的 SHA1
-（`FD:D6:AF:46:CE:1E:FC:6B:B5:C7:59:EA:4F:6B:ED:54:01:27:68:D9`）。
+高德 key 绑定的是这个 keystore 的 SHA1（完整指纹与核对方法见 `AGENTS.local.md`，
+gitignored 本机文件；`keytool -list` 输出须与之一致，否则 key 全家失效）。
 debug/release 共用它。**拷旧文件**：
 
 ```bash

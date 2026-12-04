@@ -18,3 +18,6 @@ app/libs/AMap3DMap*.jar
 # OpenCode 会话目录（本地工具产物）
 .opencode/
 .humanly.json
+
+# 本机独有的 agent 指令（每台机器自建，经 opencode.json instructions 加载，缺失即跳过）
+AGENTS.local.md

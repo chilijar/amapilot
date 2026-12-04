@@ -81,7 +81,7 @@ Play 上传 AAB 时有**两种签名方案**，直接影响高德 Key 是否需�
 ### 方案 A：让 Play 使用你的密钥（推荐，Key 不用改）
 
 - 上传时选择「让我管理自己的密钥」或「使用与上传密钥相同的密钥签名」
-- Play 应用签名 SHA1 = 你的 upload SHA1 = `FD:D6:AF:...:68:D9`
+- Play 应用签名 SHA1 = 你的 upload SHA1（本机实际值见 `AGENTS.local.md`，gitignored）
 - **现有高德 Key 无需任何改动**
 - 部分新账号可能不提供此选项；如果只能用 Google 管理的签名，走方案 B
 
