@@ -278,6 +278,12 @@ app/src/main/java/com/amapilot/
   迟到算路后自启 → isActive 悬空 = 幽灵导航（0/0）。自愈：`naviRunning` 标记 + 算路
   成功回调补 `startNavi` + 悬空态失败 `stop()`。key 注入收敛到 `AmapilotApp.onCreate`；
   算路起点 `CarRouteStarter.currentLocation` 需网络/融合兜底（室内 GPS lastKnown 为 null）。
+- **搜索结果含重复 POI 条目**（PoiSearch 推广/分页合并；Inputtips 同病）：结果列表以
+  id 为 LazyColumn key → 重复项在**滚动组合到该条目时**抛 `Key was already used` 闪退
+  （首屏正常、滑下去才崩，2026-12 真机实录 id B0MG7SH931 双条目）。防线在数据层单源
+  `PoiSearcher.normalizePois`（同 id 去重 + 空 poiId 坐标回退 `poiCoordId`，与
+  FavoriteRepository.fromPoi 坐标哈希同格式）；联想去重 `poiID to name`。任何新列表
+  以 POI id 为 key 前必须走归一化结果。
 
 ## 开发规范
 

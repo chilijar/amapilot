@@ -57,7 +57,9 @@ class PoiSearcher(context: Context) {
             tips.setInputtipsListener { list, code ->
                 if (cont.isActive) {
                     if (code == CODE_OK) {
-                        cont.resume(list.orEmpty())
+                        // 去重（poiID+name）：Inputtips 同样会返回重复条目，联想列表以该
+                        // 二元组为 LazyColumn key，重复即滚动组合期 Key 冲突闪退
+                        cont.resume(list.orEmpty().distinctBy { it.poiID to it.name })
                     } else {
                         cont.resumeWith(
                             Result.failure(SearchException(code, "inputtips failed: $code"))
@@ -195,7 +197,7 @@ class PoiSearcher(context: Context) {
                 override fun onPoiSearched(result: PoiResult?, code: Int) {
                     if (cont.isActive) {
                         if (code == CODE_OK && result?.query != null) {
-                            cont.resume(result.pois.orEmpty().map(::toSearchedPoi))
+                            cont.resume(normalizePois(result.pois.orEmpty()))
                         } else {
                             cont.resumeWith(
                                 Result.failure(SearchException(code, "poi search failed: $code"))
@@ -209,19 +211,6 @@ class PoiSearcher(context: Context) {
             searcher.searchPOIAsyn()
         }
     }
-
-    private fun toSearchedPoi(item: PoiItem): SearchedPoi = SearchedPoi(
-        id = item.poiId.orEmpty(),
-        name = item.title.orEmpty(),
-        address = fullAddress(
-            item.provinceName.orEmpty(),
-            item.cityName.orEmpty(),
-            item.adName.orEmpty(),
-            item.snippet.orEmpty()
-        ),
-        lat = item.latLonPoint.latitude,
-        lng = item.latLonPoint.longitude
-    )
 
     companion object {
         /** 周边搜索分类（车机「附近」屏与手机地点卡共用；手机另加「餐厅」）。 */
@@ -277,5 +266,37 @@ class PoiSearcher(context: Context) {
                 else -> prefix + snippet
             }
         }
+
+        /**
+         * POI 结果归一（手机搜索/车机搜索/地点卡探索链单源）：空 id 坐标回退 + 同 id 去重。
+         * 高德结果会混入同一 POI 的重复条目（推广/分页合并），而搜索结果列表以
+         * [SearchedPoi.id] 为 LazyColumn key——重复项会在滚动组合到该条目时抛
+         * `IllegalArgumentException: Key was already used` 闪退
+         * （2026-12 真机实录：id B0MG7SH931 双条目，滑动到重复项即崩）。
+         */
+        internal fun normalizePois(items: List<PoiItem>): List<SearchedPoi> =
+            items.map(::toSearchedPoi).distinctBy { it.id }
+
+        private fun toSearchedPoi(item: PoiItem): SearchedPoi = SearchedPoi(
+            id = item.poiId.orEmpty().ifBlank {
+                poiCoordId(item.latLonPoint.latitude, item.latLonPoint.longitude)
+            },
+            name = item.title.orEmpty(),
+            address = fullAddress(
+                item.provinceName.orEmpty(),
+                item.cityName.orEmpty(),
+                item.adName.orEmpty(),
+                item.snippet.orEmpty()
+            ),
+            lat = item.latLonPoint.latitude,
+            lng = item.latLonPoint.longitude
+        )
+
+        /**
+         * 无 POI id 时的坐标回退键（与 [com.amapilot.data.FavoriteRepository.fromPoi]
+         * 坐标哈希同格式——收藏/历史/列表 key 的匹配基准单一来源）。
+         */
+        internal fun poiCoordId(lat: Double, lng: Double): String =
+            String.format("%.4f_%.4f", lat, lng)
     }
 }

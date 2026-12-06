@@ -91,13 +91,11 @@ class FavoriteRepository(context: Context) {
 
         /** 搜索结果转收藏（无 id 时用坐标哈希）。 */
         fun fromPoi(poi: SearchedPoi): FavoritePlace = FavoritePlace(
-            id = poi.id.ifBlank { "${poi.lat.toFixed4()}_${poi.lng.toFixed4()}" },
+            id = poi.id.ifBlank { com.amapilot.map.PoiSearcher.poiCoordId(poi.lat, poi.lng) },
             name = poi.name,
             address = poi.address,
             lat = poi.lat,
             lng = poi.lng
         )
-
-        private fun Double.toFixed4(): String = String.format("%.4f", this)
     }
 }

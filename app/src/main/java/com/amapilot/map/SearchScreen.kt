@@ -184,7 +184,7 @@ fun SearchScreen(
             showTips -> LazyColumn(
                 modifier = Modifier.navigationBarsPadding()
             ) {
-                items(tips, key = { it.poiID + it.name }) { tip: Tip ->
+                items(tips, key = { listOf(it.poiID, it.name) }) { tip: Tip ->
                     val point = tip.point
                     // 有坐标的具体 POI 联想：可直选可收藏；无坐标（纯关键词类）仅可点搜
                     val asPoi = if (point != null && !tip.poiID.isNullOrBlank()) {
@@ -307,9 +307,7 @@ fun SearchScreen(
                     }
                     items(state.history, key = { "place_${it.ts}" }) { rec ->
                         // 收藏 id 与 FavoriteRepository.fromPoi 对齐：POI id 优先，空则坐标回退
-                        val fid = rec.id.ifBlank {
-                            String.format("%.4f_%.4f", rec.lat, rec.lng)
-                        }
+                        val fid = rec.id.ifBlank { PoiSearcher.poiCoordId(rec.lat, rec.lng) }
                         val hPoi = SearchedPoi(
                             id = fid,
                             name = rec.name,
