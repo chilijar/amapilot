@@ -278,6 +278,15 @@ app/src/main/java/com/amapilot/
   迟到算路后自启 → isActive 悬空 = 幽灵导航（0/0）。自愈：`naviRunning` 标记 + 算路
   成功回调补 `startNavi` + 悬空态失败 `stop()`。key 注入收敛到 `AmapilotApp.onCreate`；
   算路起点 `CarRouteStarter.currentLocation` 需网络/融合兜底（室内 GPS lastKnown 为 null）。
+- **手机浏览态相机两纪律**（2026-12 修复实录）：①SDK 定位层 `LOCATION_TYPE_FOLLOW`
+  逐 GPS fix 把相机拽回我的位置——焦点飞行等**程序化相机移动前必须切
+  `transparentBrowseStyle`（SHOW）断跟**（用户拖图/路线编辑态早有断跟，
+  `LaunchedEffect(focusPoint)` 曾漏 →「选完地点不居中」；车机无此病：相机全程
+  ticker 自驱，不开 SDK 定位层跟随）。②路线取景框**折线 bbox** 而非仅起终点/
+  途经点（绕行段会裁出视野；与车机 3699c36 同语义先后修复——车机因 MWCT 态
+  引擎 fitter 不可靠走 `fitPathsToVisible` 手动可见区拟合，手机非 MWCT 态
+  `newLatLngBounds` 可靠，`drawRoutes` bounds 纳入全部备选折线点即等价形态）。
+  新屏做地图相机/取景前先对齐本条与车机相机条目。
 - **搜索结果含重复 POI 条目**（PoiSearch 推广/分页合并；Inputtips 同病）：结果列表以
   id 为 LazyColumn key → 重复项在**滚动组合到该条目时**抛 `Key was already used` 闪退
   （首屏正常、滑下去才崩，2026-12 真机实录 id B0MG7SH931 双条目）。防线在数据层单源

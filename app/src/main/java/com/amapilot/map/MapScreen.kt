@@ -493,6 +493,12 @@ fun MapScreen(
         focusMarker = null
         val fp = focusPoint ?: return@LaunchedEffect
         if (drawerExpanded) drawerExpanded = false
+        if (hasLocationPermission) {
+            // 暂停相机跟随（同路线编辑态/用户拖图断跟）：浏览态 FOLLOW 会在下一个
+            // GPS fix 把相机拽回我的位置——焦点飞行刚落地就被覆盖，表现为
+            // 「选完地点地图不居中在新地点」；蓝点保留，回中按钮恢复跟随
+            mapView.map.myLocationStyle = transparentBrowseStyle(context)
+        }
         focusMarker = mapView.map.addMarker(
             MarkerOptions()
                 .position(LatLng(fp.lat, fp.lng))
@@ -1430,6 +1436,10 @@ private fun drawRoutes(
     onUpdate(polylines)
     val bounds = LatLngBounds.Builder().include(from).include(to)
     via.forEach { bounds.include(it) }
+    // 取景必须含路线折线本身：仅框起终点/途经点时，绕行段（跨江、高速环线、
+    // 掉头引桥）会整体落在视野外——「选完路线缩放/居中不对」的根因。
+    // 含全部备选：备选与选中通常高度重叠，全量取景 = 全部路线可见且换选不跳变
+    routes.forEach { route -> route.points.forEach { bounds.include(it) } }
     map.animateCamera(
         CameraUpdateFactory.newLatLngBounds(bounds.build(), 200)
     )
