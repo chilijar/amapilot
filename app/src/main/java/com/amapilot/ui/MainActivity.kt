@@ -68,6 +68,34 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    // ── 桌面快捷方式（App Shortcuts）意图：冷启动走 onCreate，热启动（singleTop）走 onNewIntent ──
+
+    /** 待消费的快捷方式 action（组合内 LaunchedEffect 观察消费一次）。 */
+    private val pendingShortcutAction = androidx.compose.runtime.mutableStateOf<String?>(null)
+    private var pendingShortcutDest: Triple<Double, Double, String>? = null
+
+    /** 解析「回家/去公司/从这里出发」意图；非法目的地静默丢弃（回到地图）。 */
+    private fun consumeShortcutIntent(intent: android.content.Intent?) {
+        when (intent?.action) {
+            com.amapilot.data.ShortcutPublisher.ACTION_DEPART ->
+                pendingShortcutAction.value = intent.action
+            com.amapilot.data.ShortcutPublisher.ACTION_NAVIGATE -> {
+                val lat = intent.getDoubleExtra(com.amapilot.data.ShortcutPublisher.EXTRA_LAT, Double.NaN)
+                val lng = intent.getDoubleExtra(com.amapilot.data.ShortcutPublisher.EXTRA_LNG, Double.NaN)
+                val name = intent.getStringExtra(com.amapilot.data.ShortcutPublisher.EXTRA_NAME).orEmpty()
+                if (lat in -90.0..90.0 && lng in -180.0..180.0) {
+                    pendingShortcutDest = Triple(lat, lng, name)
+                    pendingShortcutAction.value = intent.action
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        consumeShortcutIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -135,6 +163,8 @@ class MainActivity : ComponentActivity() {
         } else if (!prewarmOn) {
             android.util.Log.i("MainActivity", "map prewarm disabled (amapilot_prewarm=0)")
         }
+        // 桌面快捷方式意图（冷启动进入）
+        consumeShortcutIntent(intent)
         setContent {
             // Activity 销毁时回收共享地图引擎（屏间切换不销毁，见 MapHolder）
             androidx.compose.runtime.DisposableEffect(Unit) {
@@ -196,6 +226,9 @@ class MainActivity : ComponentActivity() {
                 }
                 var hasLocationPermission by remember { mutableStateOf(false) }
                 var showSearch by remember { mutableStateOf(false) }
+                // 「从这里出发」意图计数：车机连接时 CarConnectedScreen 聚焦输入框
+                // （手机输入、车机看结果）；独立手机态由 showSearch 直接进搜索页
+                var departTick by remember { mutableStateOf(0) }
                 // 焦点地点（POI 点击/长按/探索换焦点共用）；null = 无卡浏览态
                 var focusPoint by remember { mutableStateOf<SearchedPoi?>(null) }
                 // 卡来源=搜索选点 → back 回搜索列表；其他来源 back 只收卡
@@ -217,6 +250,10 @@ class MainActivity : ComponentActivity() {
                 // 就要等增删操作或 Activity 重建才可见（「导入后过一会儿才显示」）
                 androidx.compose.runtime.LaunchedEffect(favCheckTick) {
                     favorites = favRepo.load()
+                }
+                // 桌面快捷方式随收藏刷新（幂等全量替换；冷启动首次组合即发布）
+                androidx.compose.runtime.LaunchedEffect(favorites) {
+                    com.amapilot.data.ShortcutPublisher.refresh(appContext, favorites)
                 }
                 var navigating by remember { mutableStateOf(false) }
                 var navigateDest by remember { mutableStateOf<com.amap.api.maps.model.LatLng?>(null) }
@@ -407,12 +444,36 @@ class MainActivity : ComponentActivity() {
                 } else if (!keySetupDone) {
                     com.amapilot.settings.KeySetupScreen(onDone = { keySetupDone = true })
                 } else {
+                    // 桌面快捷方式意图消费：「从这里出发」直接进搜索页；「回家/去公司」
+                    // 经 CarRouteStarter 先算路再 start（车机连接时上车机屏，否则手机导航）
+                    androidx.compose.runtime.LaunchedEffect(pendingShortcutAction.value) {
+                        when (pendingShortcutAction.value) {
+                            com.amapilot.data.ShortcutPublisher.ACTION_DEPART -> {
+                                exploreCenter = null
+                                exploreKeyword = null
+                                snapshotSearchAnchor()
+                                showSearch = true
+                                departTick++
+                            }
+                            com.amapilot.data.ShortcutPublisher.ACTION_NAVIGATE -> {
+                                pendingShortcutDest?.let { (lat, lng, name) ->
+                                    com.amapilot.auto.CarRouteStarter.start(
+                                        applicationContext,
+                                        com.amap.api.maps.model.LatLng(lat, lng), name
+                                    )
+                                }
+                            }
+                        }
+                        if (pendingShortcutAction.value != null) {
+                            pendingShortcutAction.value = null
+                        }
+                    }
                     // 车机会话活跃：手机退居辅助位（输入/分享），导航在车机端。
                     // 判定只用会话级 carConnected（Surface 级会陈旧滞留，勿用）
                     val carConnected by com.amapilot.auto.CarMapControl.carConnected
                         .collectAsState()
                     if (carConnected) {
-                        CarConnectedScreen()
+                        CarConnectedScreen(departTick = departTick)
                     } else {
                     androidx.compose.foundation.layout.Box(
                         modifier = androidx.compose.ui.Modifier.fillMaxSize()
@@ -669,9 +730,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 车机会话活跃时的手机辅助态：提示使用车机屏（手机仅作输入/分享接收）。 */
+    /** 车机会话活跃时的手机辅助态：提示使用车机屏（手机仅作输入/分享接收）。
+     *  [departTick] >0 变化 = 「从这里出发」快捷方式进入 → 自动聚焦输入框（手机
+     *  打字，结果推到车机搜索屏）。 */
     @androidx.compose.runtime.Composable
-    private fun CarConnectedScreen() {
+    private fun CarConnectedScreen(departTick: Int = 0) {
+        val focusRequester = androidx.compose.ui.focus.FocusRequester()
+        androidx.compose.runtime.LaunchedEffect(departTick) {
+            if (departTick > 0) {
+                runCatching { focusRequester.requestFocus() }
+            }
+        }
         androidx.compose.foundation.layout.Column(
             modifier = androidx.compose.ui.Modifier
                 .fillMaxSize()

@@ -8,4 +8,9 @@
     <string name="ok">确定</string>
     <string name="settings_title">设置</string>
     <string name="share_unsupported">暂不支持的分享格式</string>
+
+    <!-- 桌面快捷方式（App Shortcuts） -->
+    <string name="shortcut_depart_short">从这里出发</string>
+    <string name="shortcut_home_short">回家</string>
+    <string name="shortcut_work_short">去公司</string>
 </resources>
