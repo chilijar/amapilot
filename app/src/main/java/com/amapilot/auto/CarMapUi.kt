@@ -115,6 +115,41 @@ private fun carPalette(): CarPalette {
     return if (night ?: true) NightPalette else DayPalette
 }
 
+// ── 转向卡 UI 缩放（宿主密度补偿 + 真车手动覆盖）──
+
+private var manualScaleCache = -1f
+private var manualScaleCheckedAt = 0L
+
+/** 手动覆盖档（Settings.Global amapilot_car_ui_scale，10s 缓存；0/缺省 = 自动）。 */
+private fun manualCarUiScale(context: android.content.Context): Float {
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (manualScaleCache < 0f || now - manualScaleCheckedAt > 10_000L) {
+        manualScaleCheckedAt = now
+        manualScaleCache = runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver, "amapilot_car_ui_scale", 0f
+            )
+        }.getOrDefault(0f)
+    }
+    return manualScaleCache
+}
+
+/**
+ * 车机 UI 缩放因子（当前作用于转向卡整卡：卡宽/字号/图标/内边距/车道行）：
+ * - **自动档（默认）**：宿主 dpi 低于 160 时按 160/D 补偿——宿主上报的 dpi 常是
+ *   逻辑密度而非物理密度（实车观感偏小的根因），补偿后卡片/字号的**表面像素数**
+ *   与 160dpi 模拟器基准一致（D=120 → ×1.33；≥160 不缩），cap 1.6 防极端宿主值。
+ * - **手动覆盖**：`adb shell settings put global amapilot_car_ui_scale <0.8~2.0>`
+ *   真车按喜好微调（缺省 0 = 自动档；仿 amapilot_car_tilt 的 10s 缓存）。
+ * - 取景中心避让（mapCenterX 的 overlayColumnWidth 估算）在自动档下依然精确
+ *   （表面像素与基准一致）；手动 >1 档的偏差可接受。
+ */
+internal fun carUiScale(context: android.content.Context): Float {
+    val manual = manualCarUiScale(context)
+    if (manual in 0.8f..2.0f) return manual
+    return (160f / vdDensityDpi).coerceIn(1f, 1.6f)
+}
+
 @Composable
 fun CarMapOverlay(
     navi: NaviState?,
@@ -146,6 +181,9 @@ fun CarMapOverlay(
     // 全览态：显示「返回导航视角」胶囊
     val overview by CarMapControl.overviewActive.collectAsState()
     val g = CarUiGeometry
+    // 转向卡 UI 缩放：宿主 dpi 补偿（<160 时对齐模拟器表面像素观感）/ 真车手动
+    // 覆盖（amapilot_car_ui_scale，10s 缓存）；见 carUiScale KDoc
+    val uiScale = carUiScale(androidx.compose.ui.platform.LocalContext.current)
     // ── 尺寸/可见区变化平滑过渡：动画化 metrics 本身，派生位置协同滑动 ──
     val spec = tween<Int>(CarUiGeometry.RESIZE_ANIM_MS, easing = FastOutSlowInEasing)
     val animW by animateIntAsState(metrics.width, spec, label = "carSurfaceW")
@@ -229,7 +267,8 @@ fun CarMapOverlay(
             lastNavi?.let { nv ->
             CarTurnCard(
                 nv, lanes,
-                cardWidth = g.turnCardWidth(m).dp,
+                cardWidth = g.turnCardWidth(m).dp * uiScale,
+                uiScale = uiScale,
                 modifier = Modifier.offset(
                     x = g.turnCardX(m).dp,
                     y = g.turnCardTop(m).dp
@@ -430,12 +469,18 @@ private fun NavActionButton(
     }
 }
 
-/** 转向卡（方向信息）。[cardWidth] 由 [CarUiGeometry.navCardWidth] 按窗口宽度给出。 */
+/** 转向卡（方向信息）：距离 28sp / 动作+路名 19sp / 「沿 X」14sp（放大档：车机
+ *  一瞥可读），整卡再乘 [uiScale]（宿主密度补偿/真车微调，见 [carUiScale]）。
+ *  [cardWidth] 由 [CarUiGeometry.navCardWidth] 按窗口宽度给出。
+ *  注：卡实际高度随 uiScale 增长，矮窗下行程卡三档判断（TURN_CARD_H 常量）保守
+ *  低估 ~30dp；hostTripCard=true 定稿后自绘行程卡仅兜底，矮窗+兜底+放大三条件
+ *  叠加才可能贴边，可接受。 */
 @Composable
 private fun CarTurnCard(
     navi: NaviState,
     lanes: List<NaviSession.LaneCell>,
     cardWidth: Dp,
+    uiScale: Float,
     modifier: Modifier = Modifier,
 ) {
     val c = carPalette()
@@ -445,20 +490,20 @@ private fun CarTurnCard(
         // 与路程卡同宽同左缘（Google 式上下对齐）
         modifier = modifier.width(cardWidth)
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Column(Modifier.padding(horizontal = (14 * uiScale).dp, vertical = (10 * uiScale).dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = ManeuverIcons.maneuverIcon(navi.iconType),
                     contentDescription = null,
                     tint = CarAccent,
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size((46 * uiScale).dp)
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width((10 * uiScale).dp))
                 Column {
                     Text(
                         text = naviDistanceText(navi.stepRemainMeters),
                         color = CarAccent,
-                        fontSize = 24.sp,
+                        fontSize = (28 * uiScale).sp,
                         fontWeight = FontWeight.Bold
                     )
                     // 动作+下一路名；两者皆空时整行隐藏（卡片本身已表达导航态）
@@ -466,17 +511,19 @@ private fun CarTurnCard(
                         Text(
                             text = line,
                             color = c.textPrimary,
-                            fontSize = 16.sp,
+                            fontSize = (19 * uiScale).sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     navi.alongLine()?.let { along ->
                         Text(
                             text = along,
                             color = c.textSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1
+                            fontSize = (14 * uiScale).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -493,8 +540,8 @@ private fun CarTurnCard(
                     linksToManeuver = navi.linksToManeuver,
                     stepRemainMeters = navi.stepRemainMeters,
                     linkRemainMeters = navi.linkRemainMeters,
-                    iconSize = 26.dp,
-                    separatorHeight = 46.dp,
+                    iconSize = (26 * uiScale).dp,
+                    separatorHeight = (46 * uiScale).dp,
                     accent = CarAccent,
                     inactive = c.laneGray,
                     separatorColor = c.laneGray,

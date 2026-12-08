@@ -24,10 +24,10 @@
 
 ## 转向卡（沿用手机端 TbtScreen.TurnCard 风格）
 
-- Surface 随昼夜（夜 `#111114` 95% / 日 `#FFFFFF` 95%），圆角 24dp
-- 左侧 **ACCENT 色机动图标**（56dp，含 45° 缓转变体与车道图标体系）
-- 中部：**ACCENT 大号距离**（displaySmall）+ 加粗动作/路名（titleLarge）
-- 底部小字：「沿 X」当前道路（onSurfaceVariant）
+- Surface 随昼夜（夜 `#111114` 95% / 日 `#FFFFFF` 95%），圆角 20dp
+- 左侧 **ACCENT 色机动图标**（46dp，含 45° 缓转变体与车道图标体系）
+- 中部：**ACCENT 大号距离**（28sp 加粗，车机一瞥可读档）+ 加粗动作/路名（19sp，超宽省略号截断）
+- 底部小字：「沿 X」当前道路（14sp，onSurfaceVariant）
 - 车道抽屉：有车道数据时自卡下缘展开（箭头深色 / 推荐蓝）
 
 ## 底部信息卡

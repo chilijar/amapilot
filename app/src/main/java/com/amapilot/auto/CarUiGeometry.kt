@@ -164,8 +164,9 @@ object CarUiGeometry {
     /** 转向卡/路程卡的设计宽度（窄窗时按内容区收窄）。 */
     const val NAV_CARD_WIDTH = 240
 
-    /** 转向卡高度（不含车道抽屉）：用于判断路程卡是否还放得下。 */
-    const val TURN_CARD_H = 96
+    /** 转向卡高度（不含车道抽屉）：用于判断路程卡是否还放得下。字体放大档
+     *  （28/19/14sp + 图标 46）实高约 101dp，取 104 保守。 */
+    const val TURN_CARD_H = 104
 
     /** 卡片/面板与边缘的间距（**四边统一**：左/上/下都用它，视觉一致）。 */
     const val EDGE_MARGIN = 8
