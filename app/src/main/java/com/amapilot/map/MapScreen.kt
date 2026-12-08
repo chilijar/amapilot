@@ -210,57 +210,6 @@ fun MapScreen(
     val mapScope = rememberCoroutineScope()
     val poiSearcher = remember { PoiSearcher(context) }
 
-    // 一键导航（回家/去公司）：收浏览 chrome → 算路 → 自动采纳推荐路线直接进 TBT
-    var quickPlanning by remember { mutableStateOf(false) }
-
-    /**
-     * 一键导航：跳过路线编辑/选路两步，算路成功即以推荐路线（首条）进 TBT。
-     * 与车机端 CarRouteStarter 同语义（先算路再 start，pathId 导航前生效）；
-     * 起点取引擎定位流（含车机 GPS 优先源），限时等首 fix 后退系统 lastKnown。
-     */
-    fun quickNavigateTo(fav: com.amapilot.data.FavoritePlace) {
-        if (quickPlanning) return
-        quickPlanning = true
-        drawerExpanded = false
-        // 无条件收卡幂等（无卡时仅重置搜索回链标记）
-        onFocusPointChange(null)
-        if (cruiseCardVisible) {
-            cruiseCardVisible = false
-            parkedSinceMs = 0L
-        }
-        // 巡航会话让位给导航（与车机端一致，幂等）
-        if (com.amapilot.navigation.CruiseSession.isActive) {
-            com.amapilot.navigation.CruiseSession.stop()
-        }
-        mapScope.launch {
-            try {
-                val gps = myLocation ?: withTimeoutOrNull(FIX_WAIT_QUICK_NAV_MS) {
-                    snapshotFlow { myLocation }.filterNotNull().first()
-                } ?: SystemLocations.lastKnownGcj(context)
-                if (gps == null) {
-                    android.widget.Toast.makeText(
-                        context, "暂无定位，无法发起导航", android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                    return@launch
-                }
-                val dest = LatLng(fav.lat, fav.lng)
-                val routes = withTimeoutOrNull(ROUTE_PLAN_QUICK_NAV_MS) {
-                    runCatching { routePlanner.planDriveRoutes(gps, dest) }.getOrNull()
-                }
-                val route = routes?.firstOrNull()
-                if (route == null) {
-                    android.widget.Toast.makeText(
-                        context, "路线规划失败，请稍后重试", android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                    return@launch
-                }
-                onStartNavigation(dest, route.pathId, emptyList(), fav.name)
-            } finally {
-                quickPlanning = false
-            }
-        }
-    }
-
     // 定位三件套（自绘，浏览态）：精度圈 + 方向扇形 + 圆点
     var accuracyCircle by remember { mutableStateOf<Circle?>(null) }
     var beamOverlay by remember { mutableStateOf<GroundOverlay?>(null) }
@@ -802,7 +751,7 @@ fun MapScreen(
                         )
                     }
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = chromeShown && !cruiseCardVisible && focusPoint == null && !quickPlanning,
+                        visible = chromeShown && !cruiseCardVisible && focusPoint == null,
                         enter = androidx.compose.animation.slideInVertically(
                             androidx.compose.animation.core.tween(
                                 com.amapilot.ui.theme.GmMotion.DurationLong,
@@ -826,8 +775,6 @@ fun MapScreen(
                             expanded = drawerExpanded,
                             onExpandedChange = { drawerExpanded = it },
                             onPick = onPickFavorite,
-                            onQuickNavigate = { quickNavigateTo(it) },
-                            onQuickSearch = onSearchClick,
                             onDelete = onDeleteFavorite,
                             onRequestSetKind = onRequestSetKind,
                             onDemote = onDemoteFavorite,
@@ -866,41 +813,6 @@ fun MapScreen(
                                 onCategory = { cat -> onExploreSearch(fp, cat) },
                                 onDismiss = { onFocusPointChange(null) }
                             )
-                        }
-                    }
-                    // 一键导航规划反馈：底部小卡（抽屉已隐藏，导航成功随屏切换消失）
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = chromeShown && quickPlanning,
-                        enter = androidx.compose.animation.slideInVertically(
-                            androidx.compose.animation.core.tween(
-                                com.amapilot.ui.theme.GmMotion.DurationLong,
-                                easing = com.amapilot.ui.theme.GmMotion.EmphasizedDecelerate
-                            )
-                        ) { it } + androidx.compose.animation.fadeIn(
-                            androidx.compose.animation.core.tween(com.amapilot.ui.theme.GmMotion.DurationMedium)
-                        ),
-                        exit = androidx.compose.animation.fadeOut(
-                            androidx.compose.animation.core.tween(com.amapilot.ui.theme.GmMotion.DurationShort)
-                        ),
-                        modifier = Modifier.align(Alignment.BottomCenter)
-                    ) {
-                        Surface(
-                            modifier = Modifier.padding(12.dp),
-                            shape = MaterialTheme.shapes.large,
-                            shadowElevation = 4.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text("正在规划路线…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
                         }
                     }
                 }
@@ -1032,8 +944,7 @@ fun MapScreen(
     }
 }
 
-/** 浏览态底部抽屉：收起态为回家/去公司/导航去/收藏 chips（回家/去公司一键导航，
- *  未设置时进选点模式；「导航去」跳搜索页）；展开态为「常用地点」+「我的收藏」
+/** 浏览态底部抽屉：收起态为家/公司/收藏 chips；展开态为「常用地点」+「我的收藏」
  *  + 设置入口。抓手点击或上下拖动切换。 */
 @Composable
 private fun FavoritesDrawer(
@@ -1041,8 +952,6 @@ private fun FavoritesDrawer(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onPick: (com.amapilot.data.FavoritePlace) -> Unit,
-    onQuickNavigate: (com.amapilot.data.FavoritePlace) -> Unit,
-    onQuickSearch: () -> Unit,
     onDelete: (com.amapilot.data.FavoritePlace) -> Unit,
     onRequestSetKind: (com.amapilot.data.FavoritePlace.Kind) -> Unit,
     onDemote: (com.amapilot.data.FavoritePlace) -> Unit,
@@ -1093,35 +1002,17 @@ private fun FavoritesDrawer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        // 小屏容纳不下四个 chip 时横向滚动（与地点卡分类 chips 同法）
-                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp)
                         .padding(bottom = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 回家/去公司：已设置 = 一键直接导航；未设置 = 进选点模式（与展开态 HomeWorkRow 同语义）
-                    DrawerChip(
-                        icon = Icons.Default.Home,
-                        label = if (home != null) "回家" else "设家"
-                    ) {
-                        val h = home
-                        if (h != null) onQuickNavigate(h)
-                        else onRequestSetKind(com.amapilot.data.FavoritePlace.Kind.HOME)
+                    home?.let { fav ->
+                        DrawerChip(Icons.Default.Home, "家") { onPick(fav) }
                     }
-                    DrawerChip(
-                        icon = com.amapilot.ui.theme.GmIcons.Work,
-                        label = if (work != null) "去公司" else "设公司"
-                    ) {
-                        val w = work
-                        if (w != null) onQuickNavigate(w)
-                        else onRequestSetKind(com.amapilot.data.FavoritePlace.Kind.WORK)
+                    work?.let { fav ->
+                        DrawerChip(com.amapilot.ui.theme.GmIcons.Work, "公司") { onPick(fav) }
                     }
-                    // 导航去：跳搜索页选目的地（与顶栏搜索同一入口）
-                    DrawerChip(
-                        icon = Icons.Default.Search,
-                        label = "导航去"
-                    ) { onQuickSearch() }
                     DrawerChip(
                         icon = Icons.Default.Favorite,
                         label = if (normalCount > 0) "收藏 $normalCount" else "收藏地点"
@@ -1139,7 +1030,7 @@ private fun FavoritesDrawer(
                         HomeWorkRow(
                             kind = com.amapilot.data.FavoritePlace.Kind.HOME,
                             fav = home,
-                            onNavigate = onQuickNavigate,
+                            onPick = onPick,
                             onSet = {
                                 onRequestSetKind(com.amapilot.data.FavoritePlace.Kind.HOME)
                             },
@@ -1150,7 +1041,7 @@ private fun FavoritesDrawer(
                         HomeWorkRow(
                             kind = com.amapilot.data.FavoritePlace.Kind.WORK,
                             fav = work,
-                            onNavigate = onQuickNavigate,
+                            onPick = onPick,
                             onSet = {
                                 onRequestSetKind(com.amapilot.data.FavoritePlace.Kind.WORK)
                             },
@@ -1242,12 +1133,12 @@ private fun DrawerSectionHeader(text: String) {
     )
 }
 
-/** 常用地点行：未设置 → 进选点模式；已设置 → 点击一键直接导航，⋮ 更换/取消（降级为普通收藏）。 */
+/** 常用地点行：未设置 → 进选点模式；已设置 → 点击导航，⋮ 更换/取消（降级为普通收藏）。 */
 @Composable
 private fun HomeWorkRow(
     kind: com.amapilot.data.FavoritePlace.Kind,
     fav: com.amapilot.data.FavoritePlace?,
-    onNavigate: (com.amapilot.data.FavoritePlace) -> Unit,
+    onPick: (com.amapilot.data.FavoritePlace) -> Unit,
     onSet: () -> Unit,
     onDemote: (com.amapilot.data.FavoritePlace) -> Unit
 ) {
@@ -1258,7 +1149,7 @@ private fun HomeWorkRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { if (fav != null) onNavigate(fav) else onSet() }
+            .clickable { if (fav != null) onPick(fav) else onSet() }
             .padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2202,12 +2093,6 @@ private val ACCENT: androidx.compose.ui.graphics.Color
 
 /** 浏览态默认视野（约 1km 比例尺）。 */
 private const val BROWSE_ZOOM = 15.5f
-
-/** 一键导航等待首个 GPS fix 的超时（毫秒）：超时后回落系统 lastKnown。 */
-private const val FIX_WAIT_QUICK_NAV_MS = 10_000L
-
-/** 一键导航算路超时（毫秒）：与车机端 CarRouteStarter 同档兜底。 */
-private const val ROUTE_PLAN_QUICK_NAV_MS = 15_000L
 
 /** 相机动画时长（毫秒）：选点飞行 / 回中 / 导航巡航返回浏览。 */
 private const val POI_FLY_ANIM_MS = 400L
