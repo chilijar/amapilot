@@ -33,13 +33,25 @@ object CarRouteStarter {
         // 保留搜索卡显示算路中（先关卡再异步算 = 期间无反馈）
         CarMapControl.setSearchStatus("算路中…")
         scope.launch {
-            // 算路超时兜底：即使回调丢失也继续 start（引擎按当前位置自算）
+            // 算路超时兜底 + 冷启动重试：AMapNavi native 未就绪时 calculateDriveRoute
+            // 内部 NPE（被 RoutePlanner 捕获返回 null）——桌面快捷方式冷启动直达此
+            // 路径必撞；失败延迟 2s 重试直到成功/超时（引擎 init 4~6s 内就绪）
             val routes = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
-                runCatching {
-                    val origin = currentLocation(context) ?: return@runCatching null
-                    RoutePlanner(context.applicationContext)
-                        .planDriveRoutes(origin, dest, emptyList())
-                }.getOrNull()
+                var result: List<com.amapilot.navigation.PlannedRoute>? = null
+                var attempt = 0
+                while (result == null && attempt < 4) {
+                    result = runCatching {
+                        val origin = currentLocation(context) ?: return@runCatching null
+                        RoutePlanner(context.applicationContext)
+                            .planDriveRoutes(origin, dest, emptyList())
+                    }.getOrNull()
+                    if (result == null) {
+                        attempt++
+                        Log.i("CarRouteStarter", "route plan retry #$attempt (cold engine?)")
+                        kotlinx.coroutines.delay(2_000L)
+                    }
+                }
+                result
             }
             CarMapControl.setSearchStatus(null)
             if (routes != null && routes.size > 1) {

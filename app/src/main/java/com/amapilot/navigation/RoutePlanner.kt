@@ -88,12 +88,17 @@ class RoutePlanner(context: Context) {
         )
         // 注意：4 参重载实际语义为 (from, to, wayPoints, strategy)（实际语义验证）；
         // 3 参版本是 (to, wayPoints)，起点取引擎当前位置，勿误用
-        val accepted = navi.calculateDriveRoute(
-            listOf(NaviLatLng(from.latitude, from.longitude)),
-            listOf(NaviLatLng(to.latitude, to.longitude)),
-            wayPoints.map { NaviLatLng(it.latitude, it.longitude) },
-            com.amapilot.settings.Prefs.routeStrategyInt(appContext)
-        )
+        // calculateDriveRoute 包 runCatching：引擎 native 冷启动竞态会内部 NPE
+        // （Ae8Control 取 null 位置），异常时须摘 listener 再失败返回（否则重试
+        // 调用会累积死 listener）
+        val accepted = runCatching {
+            navi.calculateDriveRoute(
+                listOf(NaviLatLng(from.latitude, from.longitude)),
+                listOf(NaviLatLng(to.latitude, to.longitude)),
+                wayPoints.map { NaviLatLng(it.latitude, it.longitude) },
+                com.amapilot.settings.Prefs.routeStrategyInt(appContext)
+            )
+        }.getOrDefault(false)
         if (!accepted) {
             navi.removeAMapNaviListener(listener)
             if (cont.isActive) {
