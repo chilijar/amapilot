@@ -358,6 +358,12 @@ app/src/main/java/com/amapilot/
 9. 模拟器默认位置在海外，首个 GPS fix 大跳变，距离统计已加 >5km 过滤。
 10. 自绘箭头：SDK 定位图标不消费注入 bearing → 透明化 SDK 图标 + Marker.rotateAngle
     + 自控相机。`rotateAngle = heading − 2×cameraBearing`（与官方文档相反，勿按文档写减法）。
+    **cameraBearing 必须传引擎实际值 `cam.bearing`，勿传下发目标 b**（2026-12 修复，真车
+    "北向上/全览箭头指向不符"根因）：相机动画 250ms 渐进/被中断（surface 闪断、ticker
+    断流、模式切换跳变）时两者脱节，按目标算 = 箭头以"相机已到位"的假象渲染，错向可达
+    2×差值（实测样本：heading=58、相机停 6°、箭头 308°≈反向）。用实际值则屏显恒等于
+    heading − cam.bearing，箭头任何时刻随地图同步。DHU 三态实测：follow 0° / north
+    58° / overview 58° 全吻合。
 11. **模拟器 EMULATOR 无法到达**：终点前最后机动停滞循环，`onArriveDestination` 永不
     触发（卡 25~30m）。到达/巡航回归走真机实跑，或 `amapilot_force_gps_navi 1` +
     `adb emu geo fix` 沿路线注入（勿瞬移，300m/10s 跳变滤波；重锚 ≤250m 逐跳桥接）。

@@ -1468,6 +1468,12 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
      * rotateAngle **+** cameraBearing（加法语义，与文档相反；**勿改回减法**，否则
      * 箭头指向反转）。期望屏幕角 = heading − cameraBearing，故 rotateAngle =
      * heading − 2 × cameraBearing。
+     *
+     * **cameraBearing 必须传引擎实际值（cam.bearing），勿传下发目标 b**：相机动画
+     * 250ms 渐进/被中断（surface 闪断、ticker 断流、模式切换跳变）时目标与实际
+     * 脱节，按目标算会让箭头以“相机已到位”的假象渲染——错向可达 2×差值（实测
+     * 样本：heading=58、相机停 6°、箭头 308°≈反向）。用实际值则屏显恒等于
+     * heading − cam.bearing，箭头任何时刻与地图同步（动画中随地图渐转）。
      */
     private fun updateArrow(
         a: com.amap.api.maps.AMap,
@@ -1642,8 +1648,9 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         issuedBearing = b
         issuedNorthUp = northUp
         issuedTilt = tilt
-        // 跟随态：用平滑后的相机 bearing 解算箭头角
-        updateArrow(a, latitude, longitude, wantB, b)
+        // 跟随态：用引擎实际相机 bearing 解算箭头角（勿用下发目标 b——见 updateArrow
+        // KDoc：动画中断/断流时两者脱节，箭头会按“相机已到位”渲染而错向甚至反向）
+        updateArrow(a, latitude, longitude, wantB, cam.bearing)
         val update = CameraUpdateFactory.newCameraPosition(
             CameraPosition(LatLng(aheadLat, aheadLng), zoom, tilt, b)
         )
