@@ -1708,7 +1708,12 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         if (aheadOffsetM.isNaN()) {
             aheadOffsetM = (aheadPx / mapViewScale) * mPerPxView
         }
-        val errPx = if (lastCenterY >= 0) {
+        // 闭环误差（屏幕系）：仅在稳态下测量——取景中心过渡窗口（resize/副窗口
+        // 280ms 插值，lastCenterY 已是目标值而实际 center 仍在动画中途）内，
+        // 过渡量会被误当成锚点误差吃进积分器；smoothMs 过渡帧同理跳过。
+        val settledNow = smoothMs <= 0L &&
+            android.os.SystemClock.elapsedRealtime() >= viewportSettleUntilMs
+        val errPx = if (lastCenterY >= 0 && settledNow) {
             runCatching {
                 val carScreenY = a.projection.toScreenLocation(
                     LatLng(latitude, longitude)
