@@ -31,16 +31,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
-// 车锚点闭环伺服增益（每帧消化的误差比例）：0.4/帧 @250ms = ~1s 收敛；过高会与
-// 250ms 相机动画的中间态实测混叠出震荡，勿超 0.5。
-private const val ANCHOR_SERVO_GAIN = 0.4f
+// 车锚点比例修正增益（每帧消化的相对误差比例）：前馈逆投影已精确，修正只吸收
+// 残差——慢速（~1.5s 收敛）保证 zoom 推拉期间不追踪、不抖；勿超 0.3。
+private const val ANCHOR_SERVO_GAIN = 0.2f
 
-// 相机前推偏移（**恒定屏高分数 + 闭环伺服**，2026-12 定稿）：车恒在取景中心
+// 相机前推偏移（**恒定屏高分数 + 逆投影前馈**，2026-12 定稿）：车恒在取景中心
 // 下方 0.20 屏高（屏高 70% 位置，基线下移定稿）——车位置是驾驶空间参照，
-// **zoom 缩放/俯仰上抬/机动拉近，一切相机变化都不动它**：前推米数 = 开环
-// 投影实测初值（[measureMPerPx]）+ 闭环伺服修正（实测车屏幕位置 vs 期望锚点，
-// 根因 = 旧硬编码系数不含 tilt，真车调试观察到的「位置与倾角关联」）。分数
-// 基准跨分辨率形态恒定（绝对 px 只在 800×400 标定成立）。档位确认单一来源 =
+// **zoom 缩放/俯仰上抬/机动拉近，一切相机变化都不动它**：前推米数每帧由
+// fromScreenLocation(车位上方 aheadPx 处) 直接求出（zoom/tilt 不变的帧零误差，
+// zoom 变化帧按 2^Δzoom 外推），[anchorCorr] 慢速比例修正只吸收残差（根因 =
+// 相机绕 target 做 tilt 旋转、车箭头不在枢轴上，旧硬编码系数不含 tilt → 真车
+// 调试观察到的「位置与倾角关联」）。分数基准跨分辨率形态恒定（绝对 px 只在
+// 800×400 标定成立）。档位确认单一来源 =
 // [com.amapilot.navigation.AutoZoom.GearBox]（dwell 稳定确认防速度噪声蠕动）。
 // 取景中心避让（mapCenterY）按 [aheadPx]（分数×屏高）计算：车横向与底部卡片
 // 不重叠（信息卡 x<360 / 车速环 x>640，车 x≈中心）。
@@ -1450,12 +1452,9 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     /** 速度档位状态机（dive 分级确认；会话级状态，presentation 私有）。 */
     private val gearBox = com.amapilot.navigation.AutoZoom.GearBox()
 
-    /** 上帧实测米/表面 px（投影未就绪帧的兜底缓存）。 */
-    private var lastMPerPxView = 0.0
-
-    /** 前推米数积分器（NaN = 未初始化，首帧开环计算）：闭环伺服的修正累积在
-     *  此，任何相机变化后收敛回锚点。 */
-    private var aheadOffsetM = Double.NaN
+    /** 车锚点比例修正系数（慢变，初值 1.0）：前馈逆投影已精确，此处仅吸收
+     *  tilt/zoom 交互的一阶残差——增益 0.2/帧、仅稳态窗口更新，不追踪不抖。 */
+    private var anchorCorr = 1.0
 
     /** 车锚点（屏幕 px，[CarUiGeometry.mapCenterY] 避让参数；恒定分数 × metrics 高，
      *  跨分辨率语义恒定）。 */
@@ -1695,38 +1694,49 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         // 形态恒定，绝对 px 只在 800×400 标定成立）
         val surfaceH = CarMapControl.metrics.value.height
         val aheadPx = com.amapilot.navigation.AutoZoom.AHEAD_FRAC * surfaceH
-        // 前推米数 = 开环初值 + 闭环伺服修正（2026-12 定稿，根因 = 真车调试观察
-        // 到的「位置与倾角关联」）：
-        // - 旧硬编码系数不含 tilt：tilt 上抬时同样米数的屏幕像素距离随透视变化
-        //   → 车漂移（用户调试实录）；
-        // - 开环探针（measureMPerPx 车位局部米/px，含 tilt）有透视非线性残差
-        //   （局部比例 ≠ 前推全程的平均比例）；
-        // - 闭环：每帧实测车屏幕位置 vs 期望锚点（取景中心 + aheadPx），误差按
-        //   增益折算进前推修正——任何相机变化 ~1s 收敛回锚点，稳态误差 = 死区 1px。
-        val mPerPxView = measureMPerPx(a, latitude, longitude)
-        if (mPerPxView <= 0.0) return
-        if (aheadOffsetM.isNaN()) {
-            aheadOffsetM = (aheadPx / mapViewScale) * mPerPxView
-        }
-        // 闭环误差（屏幕系）：仅在稳态下测量——取景中心过渡窗口（resize/副窗口
-        // 280ms 插值，lastCenterY 已是目标值而实际 center 仍在动画中途）内，
-        // 过渡量会被误当成锚点误差吃进积分器；smoothMs 过渡帧同理跳过。
+        // 前推米数 = **前馈**（每帧逆投影直接求前推点）+ **慢速比例修正**（只吸收残差）：
+        // - 前馈：fromScreenLocation(车位上方 aheadPx 处) 直接返回前推点的地理坐标，
+        //   前推米数 = 车到它的距离——不需要任何比例换算；把 target 设到该点后，
+        //   相机平移量恰好把车送到「取景中心 + aheadPx」（zoom/tilt 不变的帧零误差）。
+        //   zoom 变化的帧按 2^(zoom新 − zoom实测) 外推，补偿逆投影的一帧滞后。
+        // - 根因（真车调试「位置与倾角关联」）：旧硬编码系数不含 tilt；相机绕
+        //   target（取景中心处的地面点）做 tilt 旋转，车箭头不在枢轴上，tilt 变化
+        //   必然带着车动——前推米数必须随相机状态重算，车才能钉住。
+        // - 修正：纯积分伺服在 zoom 推拉期间是滞后追踪（每帧 ~4px 偏差→修正循环
+        //   = 抖动），故前馈为主；anchorCorr 为慢变比例系数（增益 0.2/帧、死区 1px、
+        //   仅稳态窗口更新），只吸收 tilt/zoom 交互的一阶残差，稳态零误差且不抖。
+        val mAhead = runCatching {
+            val proj = a.projection
+            val carPt = proj.toScreenLocation(LatLng(latitude, longitude))
+            val tip = proj.fromScreenLocation(
+                android.graphics.Point(
+                    carPt.x, carPt.y - (aheadPx / mapViewScale).toInt()
+                )
+            )
+            meterBetween(LatLng(latitude, longitude), tip) *
+                Math.pow(2.0, (zoom - cam.zoom).toDouble())
+        }.getOrNull()
+        if (mAhead == null || mAhead <= 0.0 || !mAhead.isFinite()) return
         val settledNow = smoothMs <= 0L &&
             android.os.SystemClock.elapsedRealtime() >= viewportSettleUntilMs
-        val errPx = if (lastCenterY >= 0 && settledNow) {
+        if (lastCenterY >= 0 && settledNow) {
+            // 比例修正（屏幕系误差 → 相对量）：取景中心过渡窗口内不测——center 仍在
+            // 280ms 插值中途，过渡量会被误当成锚点误差
             runCatching {
                 val carScreenY = a.projection.toScreenLocation(
                     LatLng(latitude, longitude)
                 ).y * mapViewScale
-                (carScreenY - (lastCenterY + aheadPx)).toFloat()
-            }.getOrNull()
-        } else {
-            null
+                val relErr = ((carScreenY - (lastCenterY + aheadPx)) / aheadPx).toFloat()
+                if (kotlin.math.abs(relErr * aheadPx) > 1f) {
+                    // 单步限幅 ±10% + 系数夹 [0.5, 1.5]：重定位放行大跳变时误差可达
+                    // 数百 px，无限制会把系数打到 ≤0 永久归零（死锁）；限幅后大误差
+                    // 仅学到一小步，下一帧前馈已按新位置精确重算，系数逐步自愈回 1
+                    val step = (ANCHOR_SERVO_GAIN * relErr).coerceIn(-0.1f, 0.1f)
+                    anchorCorr = (anchorCorr * (1.0 - step)).coerceIn(0.5, 1.5)
+                }
+            }
         }
-        if (errPx != null && kotlin.math.abs(errPx) > 1f) {
-            aheadOffsetM -= ANCHOR_SERVO_GAIN * (errPx / mapViewScale) * mPerPxView
-        }
-        val offsetDeg = aheadOffsetM / 111_320.0
+        val offsetDeg = anchorCorr * mAhead / 111_320.0
         val aheadLat = latitude + offsetDeg * kotlin.math.cos(rad)
         val aheadLng = longitude +
             offsetDeg / kotlin.math.cos(Math.toRadians(latitude)) * kotlin.math.sin(rad)
@@ -2087,38 +2097,6 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
 
     private fun sqr(x: Double) = x * x
 
-    /** 车位处的纵向米/表面 px（**引擎投影实测**：车位正上方 100 表面 px 的地理点
-     *  → 大圆距离 ÷ 100）。tilt 70° 透视（车深度的局部纵向比例）、引擎 zoom 基准、
-     *  分辨率/dpi/scale 全部自适应——跨车型自适应的单一可靠来源（取景拟合
-     *  [fitPathsToVisible] 同因早已改投影实测）。px 坐标 = GL 表面系（MapView
-     *  布局，与 [toScreenLocation] 一致）；屏幕系换算由调用方 ×/÷ [mapViewScale]。
-     *  跟随相机前推以其为**开环初值 + 闭环误差换算基准**（闭环伺服吸收局部比例
-     *  ≠ 全程平均比例的透视残差，见 cameraTick 车锚点段）。失败/无效返回上帧
-     *  缓存（再无效 = 0，调用方跳过本帧前推，一帧内恢复——勿回退硬编码 Web
-     *  Mercator 系数，它只在 800×400@160dpi 标定环境成立）。 */
-    private fun measureMPerPx(
-        a: com.amap.api.maps.AMap,
-        latitude: Double,
-        longitude: Double,
-    ): Double {
-        val fallback = lastMPerPxView
-        return runCatching {
-            val proj = a.projection
-            val carPt = proj.toScreenLocation(LatLng(latitude, longitude))
-            // 同经度屏幕线（x 不变）上探 100 表面 px：纵向比例，探针距离与
-            // zoom 无关 = 任意级别量化误差恒定（固定米探针在低 zoom 会只剩 1~2px）
-            val north = proj.fromScreenLocation(
-                android.graphics.Point(carPt.x, carPt.y - 100)
-            )
-            val r = meterBetween(LatLng(latitude, longitude), north) / 100.0
-            if (r.isFinite() && r > 0.0) {
-                lastMPerPxView = r
-                r
-            } else {
-                fallback
-            }
-        }.getOrDefault(fallback)
-    }
 
     /** 两经纬度点大圆距离（米，haversine）。 */
     private fun meterBetween(
