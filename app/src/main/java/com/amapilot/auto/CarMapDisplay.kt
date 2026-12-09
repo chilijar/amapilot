@@ -31,12 +31,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
-// 相机前推偏移（**恒定屏高分数 + 投影实测换算**，2026-12 定稿）：车恒在取景中心
-// 下方 0.20 屏高（屏高 70% 位置，基线下移定稿）——车位置是驾驶空间参照，**档位
-// 切换只作用 zoom**（相机拉远，高速提前量 ×2.8），档间车不动。分数基准跨分辨率
-// 形态恒定（绝对 px 只在 800×400 标定成立）。档位确认单一来源 =
-// [com.amapilot.navigation.AutoZoom.GearBox]（dwell 稳定确认防速度噪声蠕动）；
-// 米数换算 = 引擎投影实测（[measureMPerPx]，tilt 透视/分辨率/dpi/scale 全自适应）。
+// 车锚点闭环伺服增益（每帧消化的误差比例）：0.4/帧 @250ms = ~1s 收敛；过高会与
+// 250ms 相机动画的中间态实测混叠出震荡，勿超 0.5。
+private const val ANCHOR_SERVO_GAIN = 0.4f
+
+// 相机前推偏移（**恒定屏高分数 + 闭环伺服**，2026-12 定稿）：车恒在取景中心
+// 下方 0.20 屏高（屏高 70% 位置，基线下移定稿）——车位置是驾驶空间参照，
+// **zoom 缩放/俯仰上抬/机动拉近，一切相机变化都不动它**：前推米数 = 开环
+// 投影实测初值（[measureMPerPx]）+ 闭环伺服修正（实测车屏幕位置 vs 期望锚点，
+// 根因 = 旧硬编码系数不含 tilt，真车调试观察到的「位置与倾角关联」）。分数
+// 基准跨分辨率形态恒定（绝对 px 只在 800×400 标定成立）。档位确认单一来源 =
+// [com.amapilot.navigation.AutoZoom.GearBox]（dwell 稳定确认防速度噪声蠕动）。
 // 取景中心避让（mapCenterY）按 [aheadPx]（分数×屏高）计算：车横向与底部卡片
 // 不重叠（信息卡 x<360 / 车速环 x>640，车 x≈中心）。
 
@@ -1448,6 +1453,10 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     /** 上帧实测米/表面 px（投影未就绪帧的兜底缓存）。 */
     private var lastMPerPxView = 0.0
 
+    /** 前推米数积分器（NaN = 未初始化，首帧开环计算）：闭环伺服的修正累积在
+     *  此，任何相机变化后收敛回锚点。 */
+    private var aheadOffsetM = Double.NaN
+
     /** 车锚点（屏幕 px，[CarUiGeometry.mapCenterY] 避让参数；恒定分数 × metrics 高，
      *  跨分辨率语义恒定）。 */
     private fun aheadPx(m: CarScreenMetrics): Int =
@@ -1681,19 +1690,38 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             Log.i(TAG, "camera: v=${speedKmh.toInt()}km/h zoom=$zoom tilt=$tilt heading=$b")
         }
         val rad = Math.toRadians(b.toDouble())
-        // 车锚点 = 恒定屏高分数（2026-12 用户定稿：车位置是驾驶参照，档位只作用
-        // zoom——档间车不动，高速提前量全部由 zoom 下探承担）× 屏高（分数基准
-        // 跨分辨率形态恒定，绝对 px 只在 800×400 标定成立）
+        // 车锚点 = 恒定屏高分数（2026-12 用户定稿：车位置是驾驶参照，zoom 缩放/
+        // 俯仰上抬/机动拉近，一切相机变化都不动它）× 屏高（分数基准跨分辨率
+        // 形态恒定，绝对 px 只在 800×400 标定成立）
         val surfaceH = CarMapControl.metrics.value.height
         val aheadPx = com.amapilot.navigation.AutoZoom.AHEAD_FRAC * surfaceH
-        // 前推米数换算 = 引擎投影实测（车上方 100 表面 px 的地理点 → 米/表面 px）：
-        // tilt 70° 透视、引擎 zoom 基准、分辨率/dpi/scale 全部自适应——硬编码
-        // 156543 系数（标准 Web Mercator）只在 800×400@160dpi 标定环境验证过
-        // （fitPathsToVisible 取景拟合同因早已改投影实测，前推是最后一处）。
-        // 实测失败（投影未就绪）沿用上帧缓存；首帧无缓存则跳过本帧前推。
+        // 前推米数 = 开环初值 + 闭环伺服修正（2026-12 定稿，根因 = 真车调试观察
+        // 到的「位置与倾角关联」）：
+        // - 旧硬编码系数不含 tilt：tilt 上抬时同样米数的屏幕像素距离随透视变化
+        //   → 车漂移（用户调试实录）；
+        // - 开环探针（measureMPerPx 车位局部米/px，含 tilt）有透视非线性残差
+        //   （局部比例 ≠ 前推全程的平均比例）；
+        // - 闭环：每帧实测车屏幕位置 vs 期望锚点（取景中心 + aheadPx），误差按
+        //   增益折算进前推修正——任何相机变化 ~1s 收敛回锚点，稳态误差 = 死区 1px。
         val mPerPxView = measureMPerPx(a, latitude, longitude)
         if (mPerPxView <= 0.0) return
-        val offsetDeg = (aheadPx / mapViewScale) * mPerPxView / 111_320.0
+        if (aheadOffsetM.isNaN()) {
+            aheadOffsetM = (aheadPx / mapViewScale) * mPerPxView
+        }
+        val errPx = if (lastCenterY >= 0) {
+            runCatching {
+                val carScreenY = a.projection.toScreenLocation(
+                    LatLng(latitude, longitude)
+                ).y * mapViewScale
+                (carScreenY - (lastCenterY + aheadPx)).toFloat()
+            }.getOrNull()
+        } else {
+            null
+        }
+        if (errPx != null && kotlin.math.abs(errPx) > 1f) {
+            aheadOffsetM -= ANCHOR_SERVO_GAIN * (errPx / mapViewScale) * mPerPxView
+        }
+        val offsetDeg = aheadOffsetM / 111_320.0
         val aheadLat = latitude + offsetDeg * kotlin.math.cos(rad)
         val aheadLng = longitude +
             offsetDeg / kotlin.math.cos(Math.toRadians(latitude)) * kotlin.math.sin(rad)
@@ -2057,11 +2085,12 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     /** 车位处的纵向米/表面 px（**引擎投影实测**：车位正上方 100 表面 px 的地理点
      *  → 大圆距离 ÷ 100）。tilt 70° 透视（车深度的局部纵向比例）、引擎 zoom 基准、
      *  分辨率/dpi/scale 全部自适应——跨车型自适应的单一可靠来源（取景拟合
-     *  [fitPathsToVisible] 同因早已改投影实测，本函数补齐跟随相机前推这最后一处
-     *  硬编码）。px 坐标 = GL 表面系（MapView 布局，与 [toScreenLocation] 一致）；
-     *  屏幕系换算由调用方 ×/÷ [mapViewScale]。失败/无效返回上帧缓存（再无效 = 0，
-     *  调用方跳过本帧前推，一帧内恢复——勿回退硬编码 Web Mercator 系数，它只在
-     *  800×400@160dpi 标定环境成立）。 */
+     *  [fitPathsToVisible] 同因早已改投影实测）。px 坐标 = GL 表面系（MapView
+     *  布局，与 [toScreenLocation] 一致）；屏幕系换算由调用方 ×/÷ [mapViewScale]。
+     *  跟随相机前推以其为**开环初值 + 闭环误差换算基准**（闭环伺服吸收局部比例
+     *  ≠ 全程平均比例的透视残差，见 cameraTick 车锚点段）。失败/无效返回上帧
+     *  缓存（再无效 = 0，调用方跳过本帧前推，一帧内恢复——勿回退硬编码 Web
+     *  Mercator 系数，它只在 800×400@160dpi 标定环境成立）。 */
     private fun measureMPerPx(
         a: com.amap.api.maps.AMap,
         latitude: Double,
