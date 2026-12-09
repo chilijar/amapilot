@@ -398,6 +398,9 @@ class CarUiGeometryTest {
         val m = CarScreenMetrics(800, 400)
         assertEquals(400, g.mapCenterX(m, overlayColumnWidth = 248))
         assertEquals(200, g.mapCenterY(m, carAheadPx = 48, hasBottomCards = true))
+        // 2026-12 锚点基线下移（48→80）：常态屏高下车头（200+80=280）仍远低于
+        // 按钮行（~358），不得误触发取景中心抬升
+        assertEquals(200, g.mapCenterY(m, carAheadPx = 80, hasBottomCards = true))
     }
 
     @Test
@@ -457,6 +460,12 @@ class CarUiGeometryTest {
         assertTrue(
             "车头应抬到卡内按钮行以上: ${cy + 48} vs ${g.navCardBtnY(short)}",
             cy + 48 <= g.navCardBtnY(short) - g.MAP_CENTER_CLEARANCE
+        )
+        // 80 基线（2026-12 锚点下移）：更大的车头偏移同样被全额回退覆盖
+        val cy80 = g.mapCenterY(short, carAheadPx = 80, hasBottomCards = true)
+        assertTrue(
+            "80 基线车头也应避让按钮行: ${cy80 + 80} vs ${g.navCardBtnY(short)}",
+            cy80 + 80 <= g.navCardBtnY(short) - g.MAP_CENTER_CLEARANCE
         )
         // 无底部卡片（空闲/巡航）时不做抬升
         assertEquals(plain, g.mapCenterY(short, 48, hasBottomCards = false))

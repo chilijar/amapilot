@@ -254,6 +254,8 @@ fun TbtScreen(
         }
 
         LaunchedEffect(mapView) {
+            // 速度档位状态机（dive 分级确认，与车机同源；本屏独立实例）
+            val gearBox = com.amapilot.navigation.AutoZoom.GearBox()
             NaviSession.location.collect { loc ->
                 val l = loc ?: return@collect
                 val lat = l.coord?.latitude ?: return@collect
@@ -263,12 +265,16 @@ fun TbtScreen(
                     l.bearing in 0.1f..359.9f -> l.bearing
                     else -> 0f
                 }
-                // 自适应缩放（与车机同源 AutoZoom）：速度曲线 + 临近机动按接近时间拉近
+                // 自适应缩放（与车机同源 AutoZoom）：速度曲线 + 高速档位下探 + 临近机动按接近时间拉近
                 val st = NaviSession.state.value
+                val gear = gearBox.update(
+                    st.speedKmh.toFloat(), android.os.SystemClock.elapsedRealtime()
+                )
                 followZoom = com.amapilot.navigation.AutoZoom.approach(
                     followZoom,
                     com.amapilot.navigation.AutoZoom.target(
-                        st.speedKmh.toFloat(), st.stepRemainMeters.toFloat()
+                        st.speedKmh.toFloat(), st.stepRemainMeters.toFloat(),
+                        com.amapilot.navigation.AutoZoom.GEAR_DIVE[gear]
                     )
                 )
                 lastTickLat = lat

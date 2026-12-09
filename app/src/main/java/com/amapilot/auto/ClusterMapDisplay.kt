@@ -249,6 +249,9 @@ class ClusterMapPresentation(outerContext: Context, display: android.view.Displa
     /** 最近一次有效航向（无效/静止帧沿用，避免视角甩回正北）。 */
     private var lastBearing = 0f
 
+    /** 速度档位状态机（dive 分级确认；仪表屏独立实例，与主屏各持状态）。 */
+    private val gearBox = AutoZoom.GearBox()
+
     /** 视觉密度缩放（见 [clusterViewScale]）：1/scale 布局 + pivot(0,0) 缩放。 */
     private var viewScale = 1f
 
@@ -416,8 +419,12 @@ class ClusterMapPresentation(outerContext: Context, display: android.view.Displa
         } else {
             Float.MAX_VALUE
         }
+        // 速度档位推进（与主屏同源 GearBox；各屏独立实例，会话级状态）
+        val gear = gearBox.update(speedKmh, android.os.SystemClock.elapsedRealtime())
         // 目标整体回退一级半：正上 2D 一瞥要更宽的上下文
-        val target = (if (navi || cruise) AutoZoom.target(speedKmh, maneuverRemain) else IDLE_ZOOM) -
+        val target = (if (navi || cruise)
+            AutoZoom.target(speedKmh, maneuverRemain, AutoZoom.GEAR_DIVE[gear])
+        else IDLE_ZOOM) -
             CLUSTER_ZOOM_BACK
         val zoom = AutoZoom.approach(map.cameraPosition.zoom, target)
         diag(navi, cruise, map, fix, loc != null)

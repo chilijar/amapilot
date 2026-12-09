@@ -32,7 +32,7 @@ app/src/main/java/com/amapilot/
 │   ├── NaviText.kt         # 方向卡共用文案 + naviRoundMeters 距离梯级（显示/播报单一来源）
 │   ├── TbtScreen.kt        # 自研 TBT 屏（转向卡/上拉面板/车速环）
 │   ├── RoutePlanner.kt     # 多路线驾车规划
-│   ├── AutoZoom.kt         # 速度+机动距离自适应缩放曲线（手机/车机单一来源）
+│   ├── AutoZoom.kt         # 速度自适应缩放曲线+高速下探+机动时间窗口+车锚点渐变（手机/车机单一来源）
 │   ├── GuidanceController.kt # 机动/语音播报调度（区内转向节流）
 │   ├── InternalRoadMute.kt   # 内部道路播报降噪（重算首播后静音/转向节流/出区强制播报）
 │   ├── VoiceSpeaker.kt     # 系统 TTS 播报
@@ -235,7 +235,32 @@ app/src/main/java/com/amapilot/
   否则 >29km/h 失锁顿挫；>60m 直接吸附）。相机动画时长 = 帧周期（FOLLOW_ANIM_MS=250，
   长动画 = 减速曲线重启 = 速度脉动）；箭头 `TranslateAnimation+LinearInterpolator`。
   航向中值窗 2s + 32°/s 步进帽。稳态短路（目标未变不重发）。俯仰 70°，低速临近机动
-  （≤500m 坡道 × ≤30km/h）上抬 55°（`maneuverLiftTilt`）。调试：
+  （≤500m 坡道 × ≤30km/h）上抬 55°（`maneuverLiftTilt`）。**高速提前量三杠杆
+  （2026-12 真车反馈定稿，单一来源 `AutoZoom`，①②档位化二次定稿）**：①zoom 高速
+  下探——档 2/3（80~100 / ≥100km/h）0.7 / 1.5 级（120km/h = 14.2→12.7，MIN
+  13→12），前方 ~600m→~1.5km（底图字号等比变小）；②车锚点——`gearAheadFrac`
+  **屏高分数** [0.20, 0.2375, 0.275, 0.3125]（车屏高 70%→78%；基线 2026-12 下移：
+  旧低速 48px=62% 偏居中；**分辨率适配 2026-12 定稿：绝对 px 只在 800×400 标定
+  成立，1920×720 上 80px 仅 11% 屏高 = 车漂回居中**；取景中心避让 `mapCenterY`
+  传低速档 `lowGearAheadPx`（frac×屏高），车横向与底部卡片不重叠）；③机动拉近窗口起点按时间换算 `maneuverStartM = max(500m, 30s×v)`——
+  固定 500m 在 120km/h 仅 15s 提前量（2026-11 纯距离版缺陷），120km/h = 1km
+  起坡、低速 ≤60km/h 与旧版重合（60/3.6×30 恰 = 500m）。俯仰 lift 速度门
+  30km/h 内窗口恒 500m，行为不变。**①②连续渐变 → 档位 + dwell（二次定稿
+  根因）**：连续 ramp 把 GPS/引擎速度噪声（±2~5km/h）直通成相机蠕动（真车
+  「动画不平滑」）→ 档界 [60,80,100] 档 0..3；`AutoZoom.GearBox` 状态机
+  **稳定确认**后切档：升档 5s / 降档 8s 非对称（出高速视野晚收无害）、候选变化
+  即重置计时（抖动/边界震荡不切）、提速穿越中间档不逐档切换（跨档直跳）、首帧
+  按速度直定（中途接入无窄视野窗口）。切档后平滑过渡：zoom `approach` STEP
+  0.3 级/s（1.5 级 ≈ 5s）；锚点 `approachAheadFrac` 纯步进 0.00625 屏高分数/帧
+  （**勿用 approach 平滑锚点**——SNAP_DIFF 会把 0.0375 档差瞬跳）。**前推米数
+  换算 = 引擎投影实测（`measureMPerPx`，2026-12 分辨率适配）**：车位上方 100
+  表面 px 探针的地理距离 → 米/表面 px，tilt 透视/引擎 zoom 基准/分辨率/dpi/
+  scale 全自适应；旧硬编码 `156543×cos/2^zoom`（标准 Web Mercator）只在
+  800×400@160dpi 标定环境验证过（`fitPathsToVisible` 取景拟合同因早已投影
+  实测，前推是最后一处硬编码，已删）；实测失败沿用上帧缓存、首帧无缓存跳过
+  该帧前推（一帧内恢复，勿回退系数）。GearBox
+  有会话状态：车机 presentation / 仪表屏 / 手机 TbtScreen 各持独立实例。手机
+  锚点仍是固定纬偏（TBT_OFFSET_LAT）未档位化，真车反馈再议。调试：
   `amapilot_follow_anim_ms` / `amapilot_car_tilt`（10s 缓存）。
 - **AA 闪断重连 = 相机吸附到「活位置」**（`onSurfaceReattached`，用户真车症状
   「回到断开前位置再跳到当前」的修复）：断开期间 `mapView.onPause` 冻结引擎相机在断开

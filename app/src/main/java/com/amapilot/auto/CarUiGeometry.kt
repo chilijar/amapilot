@@ -238,8 +238,8 @@ object CarUiGeometry {
         }
     }
 
-    /** 地图取景中心 Y：默认可见区中心，但保证车头（中心下方 [carAheadPx]）不落到
-     *  按钮行底下（矮窗下几何中心 + 48 正好压在按钮行上）。 */
+    /** 地图取景中心 Y：默认可见区中心，但保证车头（中心下方 [carAheadPx]，调用方
+     *  传低速档锚点）不落到按钮行底下（矮窗下低速锚点就会压到按钮行）。 */
     fun mapCenterY(m: CarScreenMetrics, carAheadPx: Int, hasBottomCards: Boolean): Int {
         val plain = (m.top + m.bottom) / 2
         if (!hasBottomCards) return plain
