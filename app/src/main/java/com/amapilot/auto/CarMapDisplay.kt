@@ -31,15 +31,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
-// 相机前推偏移（**屏高分数**，档位查表 + 平滑 + 投影实测换算）：车位置从屏高
-// ~70%（低速档 0.20，基线 2026-12 下移：旧 48px=62% 偏居中）分档到 ~78%（高速档
-// 0.3125）——zoom 下探之外的第二个高速提前量杠杆（底图字号不缩），低速基线同时
-// 获得更多前方余量。分数基准跨分辨率形态恒定（绝对 px 只在 800×400 标定成立）。
-// 单一来源 = [com.amapilot.navigation.AutoZoom.GearBox]（稳定确认防速度噪声蠕动）
-// + [gearAheadFrac] / [AHEAD_STEP_FRAC]（平滑过渡）；米数换算 = 引擎投影实测
-// （[measureMPerPx]，tilt 透视/分辨率/dpi/scale 全自适应）。取景中心避让
-// （mapCenterY）按低速档 [lowGearAheadPx] 保守计算：车横向与底部卡片不重叠
-// （信息卡 x<360 / 车速环 x>640，车 x≈中心），高速下移不构成冲突。
+// 相机前推偏移（**恒定屏高分数 + 投影实测换算**，2026-12 定稿）：车恒在取景中心
+// 下方 0.20 屏高（屏高 70% 位置，基线下移定稿）——车位置是驾驶空间参照，**档位
+// 切换只作用 zoom**（相机拉远，高速提前量 ×2.8），档间车不动。分数基准跨分辨率
+// 形态恒定（绝对 px 只在 800×400 标定成立）。档位确认单一来源 =
+// [com.amapilot.navigation.AutoZoom.GearBox]（dwell 稳定确认防速度噪声蠕动）；
+// 米数换算 = 引擎投影实测（[measureMPerPx]，tilt 透视/分辨率/dpi/scale 全自适应）。
+// 取景中心避让（mapCenterY）按 [aheadPx]（分数×屏高）计算：车横向与底部卡片
+// 不重叠（信息卡 x<360 / 车速环 x>640，车 x≈中心）。
 
 /** 手动拖拽累计超过此屏幕像素数 → 平滑切 2D 正上视角（Google Maps 行为）。 */
 private const val PAN_FLATTEN_PX = 60f
@@ -1443,19 +1442,16 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     private var lastSpeedKmh = 0f
     private var lastManeuverRemain = Float.MAX_VALUE
 
-    /** 速度档位状态机（dive/锚点分级确认；会话级状态，presentation 私有）。 */
+    /** 速度档位状态机（dive 分级确认；会话级状态，presentation 私有）。 */
     private val gearBox = com.amapilot.navigation.AutoZoom.GearBox()
-
-    /** 平滑后的车锚点前推（屏高分数；<0 = 未初始化，首帧直取档位值）。 */
-    private var smoothAheadFrac = -1f
 
     /** 上帧实测米/表面 px（投影未就绪帧的兜底缓存）。 */
     private var lastMPerPxView = 0.0
 
-    /** 低速档车锚点（屏幕 px，[CarUiGeometry.mapCenterY] 避让参数；按 metrics 高
-     *  换算，跨分辨率语义恒定——绝对 px 只在 800×400 标定成立）。 */
-    private fun lowGearAheadPx(m: CarScreenMetrics): Int =
-        (com.amapilot.navigation.AutoZoom.GEAR_AHEAD_FRAC[0] * m.height).toInt()
+    /** 车锚点（屏幕 px，[CarUiGeometry.mapCenterY] 避让参数；恒定分数 × metrics 高，
+     *  跨分辨率语义恒定）。 */
+    private fun aheadPx(m: CarScreenMetrics): Int =
+        (com.amapilot.navigation.AutoZoom.AHEAD_FRAC * m.height).toInt()
 
     /** 最近解算航向（中值滤波+平滑后）。Surface 重挂后要用它重解相机——传 0 会把
      *  视角甩回正北，箭头朝向跟着错。 */
@@ -1685,15 +1681,11 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             Log.i(TAG, "camera: v=${speedKmh.toInt()}km/h zoom=$zoom tilt=$tilt heading=$b")
         }
         val rad = Math.toRadians(b.toDouble())
-        // 车锚点 = 档位分数（纯步进平滑，勿用 approach 的 SNAP）× 屏高（屏幕 px 语义，
-        // 分数基准跨分辨率形态恒定——2026-12 定稿；旧绝对 px 只在 800×400 标定成立）
+        // 车锚点 = 恒定屏高分数（2026-12 用户定稿：车位置是驾驶参照，档位只作用
+        // zoom——档间车不动，高速提前量全部由 zoom 下探承担）× 屏高（分数基准
+        // 跨分辨率形态恒定，绝对 px 只在 800×400 标定成立）
         val surfaceH = CarMapControl.metrics.value.height
-        val targetAheadFrac = com.amapilot.navigation.AutoZoom.gearAheadFrac(gear)
-        smoothAheadFrac = if (smoothAheadFrac < 0f) {
-            targetAheadFrac
-        } else {
-            com.amapilot.navigation.AutoZoom.approachAheadFrac(smoothAheadFrac, targetAheadFrac)
-        }
+        val aheadPx = com.amapilot.navigation.AutoZoom.AHEAD_FRAC * surfaceH
         // 前推米数换算 = 引擎投影实测（车上方 100 表面 px 的地理点 → 米/表面 px）：
         // tilt 70° 透视、引擎 zoom 基准、分辨率/dpi/scale 全部自适应——硬编码
         // 156543 系数（标准 Web Mercator）只在 800×400@160dpi 标定环境验证过
@@ -1701,8 +1693,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         // 实测失败（投影未就绪）沿用上帧缓存；首帧无缓存则跳过本帧前推。
         val mPerPxView = measureMPerPx(a, latitude, longitude)
         if (mPerPxView <= 0.0) return
-        val offsetDeg =
-            (smoothAheadFrac * surfaceH / mapViewScale) * mPerPxView / 111_320.0
+        val offsetDeg = (aheadPx / mapViewScale) * mPerPxView / 111_320.0
         val aheadLat = latitude + offsetDeg * kotlin.math.cos(rad)
         val aheadLng = longitude +
             offsetDeg / kotlin.math.cos(Math.toRadians(latitude)) * kotlin.math.sin(rad)
@@ -1975,7 +1966,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         val m = CarMapControl.metrics.value
         val cx = CarUiGeometry.mapCenterX(m, overlayColumnWidth(m))
         val cy = CarUiGeometry.mapCenterY(
-            m, lowGearAheadPx(m), hasBottomCards = false
+            m, aheadPx(m), hasBottomCards = false
         )
         fitPathsToVisible(a, ahead.values, ROUTE_SEL_PADDING, cx, cy, fallbackZoom = 12.5f)
         Log.i(TAG, "route select view: ${ahead.size} paths (compose-drawn)")
@@ -2261,7 +2252,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         val m = CarMapControl.metrics.value
         val cx = CarUiGeometry.mapCenterX(m, overlayColumnWidth(m))
         val cy = CarUiGeometry.mapCenterY(
-            m, lowGearAheadPx(m),
+            m, aheadPx(m),
             hasBottomCards = com.amapilot.navigation.NaviSession.isActive
         )
         if (fitPathsToVisible(a, listOf(pts), OVERVIEW_PADDING, cx, cy)) return
@@ -2491,7 +2482,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         val g = CarUiGeometry
         val cx = g.mapCenterX(m, overlayColumnWidth(m))
         val cy = g.mapCenterY(
-            m, lowGearAheadPx(m),
+            m, aheadPx(m),
             hasBottomCards = com.amapilot.navigation.NaviSession.isActive
         )
         if (cx == lastCenterX && cy == lastCenterY) return

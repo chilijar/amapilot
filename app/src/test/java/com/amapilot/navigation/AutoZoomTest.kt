@@ -10,8 +10,8 @@ import org.junit.Test
  * 连续渐变在速度噪声/边界波动下蠕动不平滑 → [AutoZoom.GearBox] dwell 分档）+
  * 机动拉近分带（窗口起点按接近时间换算：max(500m, 30s×v)）。
  *
- * 档位表：界 [60, 80, 100] → 档 0..3；dive [0, 0, 0.7, 1.5]；锚点（屏高分数）
- * [0.20, 0.2375, 0.275, 0.3125]（= 400 参考屏 80/95/110/125px，跨分辨率形态恒定）。
+ * 档位表：界 [60, 80, 100] → 档 0..3；dive [0, 0, 0.7, 1.5]；车锚点恒定
+ * 0.20 屏高（档位只作用 zoom，2026-12 用户定稿：车位置是驾驶参照）。
  * 基础曲线参考值（log₂ 斜率 1.2，夹 [12,18.5]）：v≤10→18.5；20→17.3；40→16.1；
  * 60→15.4；90→14.7；120→14.2；240+→13（夹底）。
  * 档位目标值：90km/h(档2)→14.0；120km/h(档3)→12.7（前方 ~600m→~1.5km）。
@@ -57,9 +57,8 @@ class AutoZoomTest {
         assertEquals(12.7f, AutoZoom.target(120f, Float.MAX_VALUE, diveFor(120f)), 0.05f)
         // 101km/h 起即满格档（100 = 档 2 顶；101 → 12.99 ≈ 13.0）
         assertEquals(13.0f, AutoZoom.target(101f, Float.MAX_VALUE, diveFor(101f)), 0.05f)
-        // 档位表完整：dive/锚点分数与档界一一对应
+        // 档位表完整：dive 与档界一一对应（锚点恒定无档位表）
         assertEquals(4, AutoZoom.GEAR_DIVE.size)
-        assertEquals(4, AutoZoom.GEAR_AHEAD_FRAC.size)
         assertEquals(3, AutoZoom.GEAR_SPEED_BOUNDS.size)
     }
 
@@ -100,19 +99,10 @@ class AutoZoomTest {
     }
 
     @Test
-    fun gearAheadFracAndSmoothApproach() {
-        // 档位锚点查表（屏高分数，400 参考屏 = 80/95/110/125px；车屏高 70%→78%）：
-        // 分数基准跨分辨率形态恒定——1920×720 上 0.20×720=144px，绝不漂回居中
-        assertEquals(0.20f, AutoZoom.gearAheadFrac(0), 1e-4f)
-        assertEquals(0.2375f, AutoZoom.gearAheadFrac(1), 1e-4f)
-        assertEquals(0.275f, AutoZoom.gearAheadFrac(2), 1e-4f)
-        assertEquals(0.3125f, AutoZoom.gearAheadFrac(3), 1e-4f)
-
-        // 锚点平滑 = 纯步进（勿用 approach：SNAP_DIFF 会把 0.0375 档位差瞬跳）
-        assertEquals(0.20625f, AutoZoom.approachAheadFrac(0.20f, 0.2375f), 1e-4f)
-        assertEquals(0.23125f, AutoZoom.approachAheadFrac(0.2375f, 0.20f), 1e-4f)
-        assertEquals(0.201f, AutoZoom.approachAheadFrac(0.20f, 0.201f), 1e-4f)      // 差<步长直达
-        assertEquals(0.20625f, AutoZoom.approachAheadFrac(0.20f, 0.3125f), 1e-4f)   // 大差不 snap
+    fun constantCarAnchor() {
+        // 车锚点恒定（2026-12 用户定稿：车位置是驾驶参照，档位只作用 zoom）：
+        // 0.20 屏高 = 车在屏高 70% 位置（跨分辨率形态恒定），无档位表无平滑
+        assertEquals(0.20f, AutoZoom.AHEAD_FRAC, 1e-4f)
     }
 
     @Test
