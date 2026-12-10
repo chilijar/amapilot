@@ -551,11 +551,13 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   **箭头屏幕位探针（`arrow screen: (x,y) d=(dx,dy)`，`adb logcat -s CarMapDisplay`）**：
   moveCamera 每帧下发新动画**前**投影箭头位到表面 px（读到的是上拍动画已走完的渲染
   稳态位）——跟随相机正确时行驶中箭头屏幕位恒定 = 日志静默（<1px 步进不记），抖动/
-  漂移以 d= 列暴露；位移 ≥1px 才记、250ms 节流。2026-12 实测基线：`amapilot_force_
-  gps_navi 1` + `scripts/emu-drive-route.py` 沿路线 1Hz 注入 60km/h，337 采样 76% 步进
-  ≤2px、长直路整段静默；偏差段全部是转弯/引擎重算瞬态（2-5 帧回锚），个别单帧出屏
-  尖峰 = 相机动画被打断的采样瞬态（下帧即回锚）。marker 在 DHU 可渲染（旋向 5b6f23e
-  曾视觉验证），此探针是精确数值通道。
+  漂移以 d= 列暴露；位移 ≥1px 才记、250ms 节流；判读用 `scripts/arrow-analyze.py`。
+  2026-12 实测基线：`amapilot_force_gps_navi 1` + `scripts/emu-drive-route.py` 沿路线
+  1Hz 注入——恒速 60km/h：337 采样 76% 步进 ≤2px；随机档（14~76km/h 重抽+限幅）：
+  390 采样 77% ≤2px、**含显示位 60m 吸附帧在内箭头都稳在锚点**（相机与箭头同步跳变，
+  耦合良好）。长直路整段静默；偏差段全部是启动收敛/转弯/引擎重算瞬态（2-5 帧回锚），
+  个别单帧出屏尖峰 = 相机动画被打断的采样瞬态（下帧即回锚）。marker 在 DHU 可渲染
+  （旋向 5b6f23e 曾视觉验证），此探针是精确数值通道。
 - **DHU 2.0 宿主行程卡恒定深灰**：day/night 命令只改发给应用的配置、
   headunit.ini `uitheme` 只改宿主按钮/dock，行程卡均不变（恒深灰）。自绘层昼夜
   正常 → 非 app 缺陷（实车随车辆昼夜），勿据此回退 hostTripCard。
