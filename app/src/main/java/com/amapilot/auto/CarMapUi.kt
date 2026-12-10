@@ -135,14 +135,15 @@ private fun manualCarUiScale(context: android.content.Context): Float {
 }
 
 /**
- * 车机 UI 缩放因子（当前作用于转向卡整卡：卡宽/字号/图标/内边距/车道行）：
+ * 车机 UI 缩放因子（当前作用于转向卡内容：字号/图标/内边距/车道行；**卡宽不缩放**，
+ * 恒等于路程卡/宿主卡宽——宽度一致优先，用户定稿 2026-12）：
  * - **自动档（默认）**：宿主 dpi 低于 160 时按 160/D 补偿——宿主上报的 dpi 常是
  *   逻辑密度而非物理密度（实车观感偏小的根因），补偿后卡片/字号的**表面像素数**
  *   与 160dpi 模拟器基准一致（D=120 → ×1.33；≥160 不缩），cap 1.6 防极端宿主值。
  * - **手动覆盖**：`adb shell settings put global amapilot_car_ui_scale <0.8~2.0>`
  *   真车按喜好微调（缺省 0 = 自动档；仿 amapilot_car_tilt 的 10s 缓存）。
- * - 取景中心避让（mapCenterX 的 overlayColumnWidth 估算）在自动档下依然精确
- *   （表面像素与基准一致）；手动 >1 档的偏差可接受。
+ * - 取景中心避让（mapCenterX 的 overlayColumnWidth 估算）与卡宽锁定后恒精确
+ *   （估算用 navCardWidth，与转向卡实际宽度同源同值）。
  */
 internal fun carUiScale(context: android.content.Context): Float {
     val manual = manualCarUiScale(context)
@@ -267,7 +268,9 @@ fun CarMapOverlay(
             lastNavi?.let { nv ->
             CarTurnCard(
                 nv, lanes,
-                cardWidth = g.turnCardWidth(m).dp * uiScale,
+                // 宽度不随 uiScale：恒等于路程卡/宿主卡宽（宽度一致优先，用户定稿），
+                // 只有字号/图标/内边距随 uiScale 放大
+                cardWidth = g.turnCardWidth(m).dp,
                 uiScale = uiScale,
                 modifier = Modifier.offset(
                     x = g.turnCardX(m).dp,
@@ -469,9 +472,17 @@ private fun NavActionButton(
     }
 }
 
-/** 转向卡（方向信息）：距离 28sp / 动作+路名 19sp / 「沿 X」14sp（放大档：车机
- *  一瞥可读），整卡再乘 [uiScale]（宿主密度补偿/真车微调，见 [carUiScale]）。
- *  [cardWidth] 由 [CarUiGeometry.navCardWidth] 按窗口宽度给出。
+/** 转向卡（方向信息）：距离 24sp / 路名 24sp / 「沿 X」12sp——**字号与路程卡对齐**
+ *  （多车型约定，2026-12 三轮定稿）：对齐宿主 title 的 **sp 档位**而非固定 px——
+ *  宿主卡字体随车型（屏幕密度/宿主版本/OEM）变化且无 API 可探测，但按 car-app
+ *  密度契约宿主 chrome 与 app surface 共用同一 dp 标尺；D=160 校准点（DHU）宿主
+ *  title ≈24sp 档（墨迹 22px），路名 24sp 同档复现。上报失真（逻辑密度 < 物理，
+ *  789d7ea 实车"偏小"根因）的车型由 carUiScale=160/D 补偿；个别车型再经
+ *  amapilot_car_ui_scale 手动档微调。字形差异：CJK 墨迹 ≈0.92em（路名与 title
+ *  同高）、数字 ≈0.72em 天然偏矮（距离行靠蓝色 accent 维持主视觉）；「沿 X」
+ *  12sp = 路程卡副行档。28/19/14 一瞥可读档实车偏大已废。
+ *  [cardWidth] 恒等于路程卡/宿主卡宽（宽度一致优先，不随 uiScale 缩放；宽度本就
+ *  运行时跟踪宿主卡列宽 = insetLeft−10，逐车型自适应）。
  *  注：卡实际高度随 uiScale 增长，矮窗下行程卡三档判断（TURN_CARD_H 常量）保守
  *  低估 ~30dp；hostTripCard=true 定稿后自绘行程卡仅兜底，矮窗+兜底+放大三条件
  *  叠加才可能贴边，可接受。 */
@@ -503,15 +514,18 @@ private fun CarTurnCard(
                     Text(
                         text = naviDistanceText(navi.stepRemainMeters),
                         color = CarAccent,
-                        fontSize = (28 * uiScale).sp,
+                        fontSize = (24 * uiScale).sp,
                         fontWeight = FontWeight.Bold
                     )
                     // 动作+下一路名；两者皆空时整行隐藏（卡片本身已表达导航态）
+                    // 字号 24sp = 宿主 title 的 sp 档（多车型约定：非固定 px，按密度
+                    // 契约对齐档位；D=160 校准点 CJK 墨迹 22px = title 实测，
+                    // 2026-12 定稿"路名行对齐 title"）
                     navi.maneuverLine()?.let { line ->
                         Text(
                             text = line,
                             color = c.textPrimary,
-                            fontSize = (19 * uiScale).sp,
+                            fontSize = (24 * uiScale).sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -521,7 +535,7 @@ private fun CarTurnCard(
                         Text(
                             text = along,
                             color = c.textSecondary,
-                            fontSize = (14 * uiScale).sp,
+                            fontSize = (12 * uiScale).sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )

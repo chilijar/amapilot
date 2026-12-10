@@ -169,6 +169,16 @@ app/src/main/java/com/amapilot/
   （真车形态曾失控，回退启用后以宿主卡为准）；自绘整卡四钮仅在 `hostTripCard=false`
   兜底。✕ = `NavigationManagerCallback.onStopNavigation`，app 须先 `navigationStarted()`。
   机动卡/车道条自绘；结构化 lanes 必须同时 `setLanesImage` 否则 `IllegalStateException`。
+  **转向卡宽/字号（2026-12 三轮定稿 + 多车型约定，勿回退）**：①卡宽**不随
+  `carUiScale` 缩放**——恒等于路程卡/宿主卡宽（`turnCardWidth`：常态 240 / 宿主卡列
+  = insetLeft−10，**宽度运行时跟踪宿主、逐车型自适应**；字号放大错同步卡宽 = 曾
+  错形态）；②字号 24/24/12sp，对齐**宿主 title 的 sp 档位而非固定 px**（宿主卡字体
+  随车型密度/版本变化且不可探测；按 car-app 密度契约宿主 chrome 与 app surface 共用
+  dp 标尺，D=160 校准点 CJK 墨迹 22px = title 实测——数字 ≈0.72em 天然偏矮，距离行
+  靠蓝色维持主视觉）。跨车型机制：如实报密度 → sp 档自动跟随；逻辑密度<物理（实车
+  偏小根因）→ carUiScale=160/D 补偿；个别车型 → amapilot_car_ui_scale 手动档微调。
+  曾 28/19/14 一瞥可读档实车偏大已废。验证法：DHU 截图 + 像素探针测字形高度
+  （路名 23px ≈ title 22px）与卡缘对齐（vision subagent 或 zlib 手解 PNG）。
 - **右竖排（mapActionStrip）三态统一 = [zoom+][zoom−][相机三态 toggle]**（旋钮可焦）。
   相机 toggle 纵列最下 = 跟随/北向上/全览循环，FOLLOW 拖偏态再点 = 回正（唯一"居中类"
   控件）。**车速环 = 右下·竖排左侧**：`speedBadgeX` = 竖排左缘−8−56、同底锚，副窗口随
