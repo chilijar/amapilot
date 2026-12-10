@@ -1463,6 +1463,11 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     private var lastLoggedTilt = -1f
     private var manualZoomUntilMs = 0L
 
+    // ── 箭头屏幕位探针账本（`arrow screen:` 日志判读用）──
+    private var lastArrowProbeMs = 0L
+    private var lastArrowProbeX = Int.MIN_VALUE
+    private var lastArrowProbeY = Int.MIN_VALUE
+
     /**
      * 更新蓝箭头（flat 贴地，随俯仰透视压缩）。AMap flat Marker 的屏幕角 =
      * rotateAngle **+** cameraBearing（加法语义，与文档相反；**勿改回减法**，否则
@@ -1555,6 +1560,34 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         // 取景中心跟随 UI 态：窄屏箭头要避开左侧卡片列（内部按 lastCenter 去重）
         applyViewportCenter(CarMapControl.metrics.value)
         val cam = a.cameraPosition
+        // 箭头屏幕位探针（箭头锚定稳定性回归判读器）：投影箭头当前位到表面 px。
+        // 采样时机 = 下发本帧新动画**之前**——上一拍 250ms 相机/箭头动画已走完，
+        // 读到的是渲染稳态位（跟随相机正确时行驶中箭头屏幕位恒定 = 日志静默，
+        // 抖动/漂移以 Δ 列暴露）。DHU 2.0 覆盖物渲染不可靠，箭头位回归以此为准。
+        arrowMarker?.let { mk ->
+            val probeNow = android.os.SystemClock.elapsedRealtime()
+            if (probeNow - lastArrowProbeMs >= 250L) {
+                lastArrowProbeMs = probeNow
+                runCatching {
+                    val pt = a.projection.toScreenLocation(mk.position)
+                    val sx = (pt.x * mapViewScale).toInt()
+                    val sy = (pt.y * mapViewScale).toInt()
+                    val first = lastArrowProbeX == Int.MIN_VALUE
+                    if (first || kotlin.math.abs(sx - lastArrowProbeX) >= 1 ||
+                        kotlin.math.abs(sy - lastArrowProbeY) >= 1
+                    ) {
+                        Log.i(
+                            TAG,
+                            "arrow screen: ($sx,$sy)" +
+                                (if (first) "" else
+                                    " d=(${sx - lastArrowProbeX},${sy - lastArrowProbeY})")
+                        )
+                        lastArrowProbeX = sx
+                        lastArrowProbeY = sy
+                    }
+                }
+            }
+        }
         // 航向目标：bearing（2s 中值滤波去尖峰）→ 位移推算（>15m）→ **保持最近解算
         // 航向**（sticky）。兜底勿用 cam.bearing：北向上/全览态为 0，停车后箭头会甩向正北。
         bearingHist.addLast(bearing)
