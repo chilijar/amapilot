@@ -586,6 +586,43 @@ class CarUiGeometryTest {
         }
     }
 
+    /** 尺寸 × 内缩形态交叉扫描：横竖屏/分辨率/宿主遮挡（侧面板、底部媒体卡）
+     *  任意组合下布局仍完整（通用性的机器证据——X 轴全 m.left/m.right 边锚、
+     *  Y 轴全 m.top/m.bottom 边锚，四边模型归一全部形态）。 */
+    @Test
+    fun everyElementStaysInsideContentAreaAcrossInsetShapes() {
+        val widths = listOf(320, 480, 720, 800, 1280, 1920)
+        val heights = listOf(240, 400, 480, 800, 1190, 1280)
+        for (w in widths) {
+            for (h in heights) {
+                // 形态族：标称 | 右侧媒体面板（横屏副窗口）| 底部媒体卡（竖屏分屏）
+                val bottomInset = if (h >= 400) maxOf(49, h / 5) else 12
+                val shapes = listOf(
+                    "bare" to CarScreenMetrics(w, h),
+                    "normal" to CarScreenMetrics.of(w, h, 12, 12, w - 12, h - 12),
+                    "sidePanel" to CarScreenMetrics.of(w, h, 22, 34, w / 2, h - 24),
+                    "bottomCards" to CarScreenMetrics.of(w, h, 12, 12, w - 12, h - bottomInset)
+                )
+                for ((name, m) in shapes) {
+                    assertInside(m, label = "${w}x${h}/$name")
+                    // 侧面板形态下竖排随右内缩左滑、仍不越过左缘
+                    assertTrue(
+                        "${w}x${h}/$name 竖排越界",
+                        g.selfRailX(m) >= m.left
+                    )
+                    // 车锚 70% 可见区不变量（mapCenterY 与 aheadPx 同内容基准）
+                    val ahead = g.aheadPx(m)
+                    val centerY = g.mapCenterY(m, ahead, hasBottomCards = false)
+                    assertEquals(
+                        "${w}x${h}/$name 车锚应为可见区 70%",
+                        (m.top + (m.bottom - m.top) * 7 / 10),
+                        centerY + ahead
+                    )
+                }
+            }
+        }
+    }
+
     /** 断言全部交互元素矩形落在内容区内（退化窗底部溢出豁免）。 */
     private fun assertInside(m: CarScreenMetrics, label: String = "") {
         fun check(name: String, x: Int, y: Int, w: Int, h: Int) {
