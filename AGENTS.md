@@ -619,6 +619,22 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
 
 ### DHU 控制台
 
+- **横竖双屏验证（2026-12 起约定）**：车机 UI/几何/表面类回归**横竖两屏都跑**——
+  `DHU_PORTRAIT=1 scripts/dhu-connect.sh`（`-c scripts/dhu-portrait.ini`，主屏 720×1280，
+  Surface 700×1190）与默认横屏 800×480 各一轮。真车存在竖向车机屏与窄窗口分屏态。
+  **resolution 只能取 DHU 内置白名单**：800x480/1280x720/1920x1080/2560x1440/3840x1260
+  （横）+ 720x1280/1080x1920/1440x2560/2160x3840（竖）；不支持的值（如 480x800）**静默
+  回退 800x480**（控制台仅一行 "Resolution %s is not supported"，易漏看）。
+  竖屏冒烟判据 = logcat `CarMapDisplay: onSurfaceAvailable 700x1190`。
+  **竖屏现状（2026-12-11 首次冒烟实录，适配待办）**：①MapView/GL 只渲染顶部
+  ~400px 横带（Surface 热换 800x400→700x1190 后 VirtualDisplay 未重建/重布局，旧尺寸
+  直灌新表面）；②车箭头锚点偏至地图带右缘（锚点按新宽解算、渲染区还是旧几何）；
+  ③车速环按 metrics 参数化落位正常（几何参数化链路本身是通的）——修复点应在
+  CarMapDisplay 的 VD/Surface 热换重排（onSurfaceResized 已有宽高比重排逻辑，竖屏
+  大尺寸变化未覆盖）。竖屏专项风险面：车速环 `speedBadgeFits` 极窄守卫、右竖排
+  mapActionStrip（宿主竖屏 chrome 布局不同）、卡片/面板宽随 contentWidth 自适应、
+  `AHEAD_FRAC` 锚点分数基准、`safeMapScale`。几何断言跑 `CarUiGeometryTest`
+  （metrics 参数化构造竖屏实例）。
 - 命令表：`dpad up/down/left/right/ur/ul/dr/dl/click/back/soft left/soft right/0-9/*/#/+`、
   `dpad rotate left/right`、`dpad flick left/right`；`keycode home/back/call/endcall/
   search/media*/navigation/tel`；`focus audio/nav/video`；`speed/accel/compass/gyro/
