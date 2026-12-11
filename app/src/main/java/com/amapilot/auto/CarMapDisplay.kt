@@ -1456,10 +1456,9 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
      *  tilt/zoom 交互的一阶残差——增益 0.2/帧、仅稳态窗口更新，不追踪不抖。 */
     private var anchorCorr = 1.0
 
-    /** 车锚点（屏幕 px，[CarUiGeometry.mapCenterY] 避让参数；恒定分数 × metrics 高，
-     *  跨分辨率语义恒定）。 */
-    private fun aheadPx(m: CarScreenMetrics): Int =
-        (com.amapilot.navigation.AutoZoom.AHEAD_FRAC * m.height).toInt()
+    /** 车锚点（屏幕 px，[CarUiGeometry.mapCenterY] 避让参数；恒定分数 × **可见区高**，
+     *  跨分辨率/跨遮挡形态语义恒定——见 [CarUiGeometry.aheadPx]，勿用表面高）。 */
+    private fun aheadPx(m: CarScreenMetrics): Int = CarUiGeometry.aheadPx(m)
 
     /** 最近解算航向（中值滤波+平滑后）。Surface 重挂后要用它重解相机——传 0 会把
      *  视角甩回正北，箭头朝向跟着错。 */
@@ -1695,11 +1694,10 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             Log.i(TAG, "camera: v=${speedKmh.toInt()}km/h zoom=$zoom tilt=$tilt heading=$b")
         }
         val rad = Math.toRadians(b.toDouble())
-        // 车锚点 = 恒定屏高分数（2026-12 用户定稿：车位置是驾驶参照，zoom 缩放/
-        // 俯仰上抬/机动拉近，一切相机变化都不动它）× 屏高（分数基准跨分辨率
-        // 形态恒定，绝对 px 只在 800×400 标定成立）
-        val surfaceH = CarMapControl.metrics.value.height
-        val aheadPx = com.amapilot.navigation.AutoZoom.AHEAD_FRAC * surfaceH
+        // 车锚点 = 恒定可见区高分数（2026-12 用户定稿：车位置是驾驶参照，zoom 缩放/
+        // 俯仰上抬/机动拉近，一切相机变化都不动它）× **可见区高**（可见区 70% 不变量，
+        // 勿用表面高——竖屏底部真遮挡下表面基准把锚点沉进媒体卡后面）
+        val aheadPx = CarUiGeometry.aheadPx(CarMapControl.metrics.value).toFloat()
         // 前推米数 = **前馈**（每帧逆投影直接求前推点）+ **慢速比例修正**（只吸收残差）：
         // - 前馈：fromScreenLocation(车位上方 aheadPx 处) 直接返回前推点的地理坐标，
         //   前推米数 = 车到它的距离——不需要任何比例换算；把 target 设到该点后，

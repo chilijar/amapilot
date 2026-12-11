@@ -156,6 +156,55 @@ class CarUiGeometryTest {
         assertFalse(g.speedBadgeFits(tiny))
     }
 
+    // ── 4a-b. 竖屏底部真遮挡（2026-12 竖屏冒烟：宿主媒体卡占表面底部） ──
+
+    /** 竖屏分屏态：宿主报 Rect(12,12 - 688,982)（媒体卡在**表面内**底部，
+     *  底内缩 208px 真遮挡；横屏同值只是标称 padding）。 */
+    private val portraitSplit =
+        CarScreenMetrics.of(700, 1190, 12, 12, 688, 982)
+
+    @Test
+    fun portraitBottomOcclusionLiftsBottomAnchors() {
+        // 底内缩 208 > 48 阈值 → 按真遮挡吃进（m.bottom=982，媒体卡之上）
+        assertEquals(208, portraitSplit.insetBottom)
+        assertEquals(982, portraitSplit.bottom)
+        // 车速环整环落在可见区内（旧策略 m.bottom=1190 → 环沉进媒体卡后面不可见）
+        assertTrue(
+            "车速环应整体位于竖屏媒体卡之上",
+            g.speedBadgeY(portraitSplit) + g.SPEED_BADGE_SIZE <= portraitSplit.bottom
+        )
+        // 横屏标称底内缩（12~24px ≤ 阈值）依旧忽略 = 布局与旧版逐位一致
+        assertEquals(0, hostNormal.insetBottom)
+        assertEquals(0, hostSplit.insetBottom)
+        assertEquals(400, hostNormal.bottom)
+    }
+
+    @Test
+    fun carAnchorHolds70PercentOfVisibleArea() {
+        // 不变量：车锚 = 取景中心 + 前推量 = 可见区顶 + 70%×可见区高——
+        // aheadPx 取可见区高（非表面高）才在任何遮挡形态下精确成立
+        for (m in listOf(hostNormal, hostSplit, hostTopBar, portraitSplit)) {
+            val ahead = g.aheadPx(m)
+            val center = g.mapCenterY(m, ahead, hasBottomCards = false)
+            assertEquals(
+                "车锚应为可见区 70%（${m.width}x${m.height} insetB=${m.insetBottom}）",
+                m.top + (m.bottom - m.top) * 7 / 10,
+                center + ahead
+            )
+        }
+        // 横屏常态：可见区高 == 表面高 → aheadPx 与旧表面基准逐位一致（零回归）
+        assertEquals(
+            (com.amapilot.navigation.AutoZoom.AHEAD_FRAC * 400).toInt(),
+            g.aheadPx(hostNormal)
+        )
+        // 竖屏遮挡态：aheadPx 随可见区收缩（m.top=0——顶部标称 12 已扣；旧表面
+        // 基准 238 会把锚点沉进媒体卡后面）
+        assertEquals(
+            (com.amapilot.navigation.AutoZoom.AHEAD_FRAC * 982).toInt(),
+            g.aheadPx(portraitSplit)
+        )
+    }
+
     // ── 4b. 右竖排避让宽度自学习（换车自适应，2026-11） ──
 
     @Test

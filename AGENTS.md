@@ -240,7 +240,11 @@ app/src/main/java/com/amapilot/
   下探——档 2/3（80~100 / ≥100km/h）0.7 / 1.5 级（120km/h = 14.2→12.7，MIN
   13→12），前方 ~600m→~1.7km（底图字号等比变小；**高速提前量全部由 zoom 承担
   ——车锚点恒定**，2026-12 用户定稿：车位置是驾驶空间参照，档间移动破坏参照
-  稳定性）；②车锚点——`AHEAD_FRAC` **恒定 0.20 屏高**（车恒在屏高 70% 位置，
+  稳定性）；②车锚点——`AHEAD_FRAC` **恒定 0.20 ×可见区高**（车恒在**当前显示面积
+  70%** 位置——`aheadPx` 取 `m.bottom−m.top`（[CarUiGeometry.aheadPx] 单源），
+  **勿用表面高 `m.height`**：mapCenterY 用内容中心，表面高混用只在横屏内缩≈0 时
+  巧合成立，竖屏底部真遮挡（媒体卡 208px）下锚点沉进遮挡区（2026-12 竖屏冒烟
+  实录）；横屏常态两值相等 = 零回归。
   **zoom 缩放/俯仰上抬/机动拉近，一切相机变化都不动它——逆投影前馈**（2026-12
   定稿）：前推米数每帧 = 车到 `fromScreenLocation(车位上方 aheadPx 处)` 的距离，
   zoom/tilt 不变的帧零误差、zoom 变化帧按 `2^Δzoom` 外推补一帧滞后；`anchorCorr`
@@ -634,11 +638,17 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   自适应 = 诊断单证）。双向验证：横↔竖热切 + 冷路径竖屏，地图均满铺可用区。
   真车语义：屏幕尺寸相对固定，尺寸变化只随重连发生 = attachSurface 热换路径
   （vd.resize + setSurface + onSurfaceResized），冷路径 VD 按新尺寸直建本就正确。
+  **竖屏第二、三轮修复（2026-12-11）**：③底部内缩改阈值策略（`BOTTOM_INSET_APPLY_MIN=48`
+  ——横屏标称 12~24px 依旧忽略零回归；竖屏媒体卡 208px 真遮挡吃进，车速环/行程卡/
+  按钮行等一切底锚元素整体上抬避开；实机日志 `insets … B208 content 700x982` 确认）；
+  ④`aheadPx` 改**可见区高**基准（`CarUiGeometry.aheadPx` 单源，车恒在当前显示面积
+  70%——旧表面高混用竖屏遮挡下把锚点沉进媒体卡后面；横屏两值相等零回归）。
+  单测：`portraitBottomOcclusionLiftsBottomAnchors` + `carAnchorHolds70PercentOfVisibleArea`。
   **遗留观察（宿主行为，非 app 缺陷）**：①竖屏下宿主把媒体卡放**底部**（横屏在
-  右侧）——竖屏版分屏态，hostVisibleArea 内缩逻辑已覆盖；②宿主首页分屏态
-  mapActionStrip 不渲染（横竖同）；③车箭头锚点/车速环的导航态落位待导航回归
-  终验（idle 态本不显示）。竖屏专项风险面：车速环 `speedBadgeFits` 极窄守卫、
-  卡片/面板宽随 contentWidth 自适应、`AHEAD_FRAC` 锚点分数基准、`safeMapScale`。
+  右侧）——竖屏版分屏态（即③的遮挡源，已按真遮挡处理）；②宿主首页分屏态
+  mapActionStrip 不渲染（横竖同）；③箭头/车速环的导航态视觉终验待模拟器健康或
+  真车（几何级已被单测+实机 metrics 日志覆盖）。竖屏专项风险面：车速环
+  `speedBadgeFits` 极窄守卫、卡片/面板宽随 contentWidth 自适应、`safeMapScale`。
   几何断言跑 `CarUiGeometryTest`（metrics 参数化构造竖屏实例）。
 - 命令表：`dpad up/down/left/right/ur/ul/dr/dl/click/back/soft left/soft right/0-9/*/#/+`、
   `dpad rotate left/right`、`dpad flick left/right`；`keycode home/back/call/endcall/

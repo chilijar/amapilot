@@ -15,7 +15,9 @@ data class CarSearchRow(
  * 空间；"表面像素 == dp" 仅在 160 基线成立。
  *
  * 可见区按边分策略应用（见 [of]）：左右完整应用（实体黑边/媒体副窗口），顶部
- * 夹到 [TOP_INSET_APPLY_MAX]，底部忽略（表面内没有实体 chrome）。
+ * 夹到 [TOP_INSET_APPLY_MAX]，底部小内缩忽略（横屏 dock 在表面外、表面内只有
+ * 标称 padding）、超 [BOTTOM_INSET_APPLY_MIN] 按真遮挡吃进（竖屏宿主把媒体卡
+ * 放进表面底部 = 2026-12 竖屏冒烟实录，底锚元素需整体上抬避开）。
  */
 data class CarScreenMetrics(
     val width: Int = REF_WIDTH,
@@ -99,8 +101,11 @@ data class CarScreenMetrics(
          *  隐藏的图标条（卡片区透明且反复跳变），一律忽略。 */
         const val TOP_INSET_APPLY_MAX = 48
 
-        /** 底部内缩一律忽略：表面内 y<400 无实体 chrome（dock 在表面之外）。 */
-        const val BOTTOM_INSET_CAP = 0
+        /** 底部内缩阈值：≤此值 = 标称 padding（横屏 dock 在表面外，表面内无实体
+         *  chrome）忽略；>此值 = 真遮挡（竖屏宿主把媒体卡放进表面底部，2026-12
+         *  实测底内缩 208px），按实际值吃进——否则车速环/行程卡/按钮行等一切
+         *  底锚元素沉进媒体卡后面不可见。横屏常态 12~24px 不受影响。 */
+        const val BOTTOM_INSET_APPLY_MIN = 48
 
         /** 宿主复合行程卡列判定阈值：宿主把左下卡柱报成整高左内缩（~332px），
          *  真副窗口黑边仅 ~10-22px。超过 = 卡列：微档按钮行让开，转向卡/取景不让。 */
@@ -140,7 +145,8 @@ data class CarScreenMetrics(
                 } else {
                     0
                 },
-                insetBottom = (height - visibleBottom).coerceIn(0, BOTTOM_INSET_CAP),
+                insetBottom = (height - visibleBottom).coerceAtLeast(0)
+                    .let { if (it > BOTTOM_INSET_APPLY_MIN) it else 0 },
                 railZone = railZone,
             )
         }
@@ -248,6 +254,14 @@ object CarUiGeometry {
         val overflow = (plain + carAheadPx) - maxCarY
         return if (overflow > 0) (plain - overflow).coerceAtLeast(m.top) else plain
     }
+
+    /** 车锚点前推量（px，表面像素空间）：**[com.amapilot.navigation.AutoZoom.AHEAD_FRAC]
+     *  × 可见区高（m.bottom−m.top）**——与 [mapCenterY]（内容中心）同基准，两者相加
+     *  恒等于 m.top + 70%×可见区高 = 「车恒在**当前显示面积** 70% 位置」的精确不变量。
+     *  勿改回 × m.height（表面高）：横屏内缩小两者近似重合掩盖了混用，竖屏底部
+     *  真遮挡（媒体卡 208px）下表面基准把车锚沉进遮挡区（2026-12 竖屏冒烟实录）。 */
+    fun aheadPx(m: CarScreenMetrics): Int =
+        (com.amapilot.navigation.AutoZoom.AHEAD_FRAC * (m.bottom - m.top)).toInt()
 
     // 全览态「返回导航视角」胶囊（底部居中）
     const val OVERVIEW_PILL_W = 170
