@@ -2422,16 +2422,21 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     }
 
     fun onSurfaceResized() {
-        // 超宽屏/宿主多窗口：MapView 布局尺寸在 onCreate 定死，resize 后不重布局则露窗底灰边
+        // 超宽屏/宿主多窗口：MapView 布局尺寸在 onCreate 定死，resize 后不重布局则露窗底灰边。
+        // **尺寸取权威值 [CarMapControl.metrics]**（attachSurface 在 VD resize 后、本方法前
+        // 已写入新表面尺寸；安全网调用方同序）——勿读 context.resources.displayMetrics：
+        // vd.resize() 后 Display 指标/Resources 缓存异步更新，同步读拿到旧值 → 按旧值
+        // 重排 = 地图仍渲染旧尺寸横带（2026-12 竖屏冒烟实录：700x1190 表面上残留
+        // 800x400 横带，而 MATCH_PARENT 的 Compose 叠加层随窗口正常自适应 = 单证）。
         runCatching {
-            val dm = context.resources.displayMetrics
-            if (dm.widthPixels > 0 && dm.heightPixels > 0) {
-                mapViewScale = safeMapScale(dm.widthPixels, dm.heightPixels)
+            val m = CarMapControl.metrics.value
+            if (m.width > 0 && m.height > 0) {
+                mapViewScale = safeMapScale(m.width, m.height)
                 mapView?.scaleX = mapViewScale
                 mapView?.scaleY = mapViewScale
                 mapView?.layoutParams = android.widget.FrameLayout.LayoutParams(
-                    (dm.widthPixels / mapViewScale).toInt(),
-                    (dm.heightPixels / mapViewScale).toInt()
+                    (m.width / mapViewScale).toInt(),
+                    (m.height / mapViewScale).toInt()
                 )
             }
         }

@@ -626,15 +626,20 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   （横）+ 720x1280/1080x1920/1440x2560/2160x3840（竖）；不支持的值（如 480x800）**静默
   回退 800x480**（控制台仅一行 "Resolution %s is not supported"，易漏看）。
   竖屏冒烟判据 = logcat `CarMapDisplay: onSurfaceAvailable 700x1190`。
-  **竖屏现状（2026-12-11 首次冒烟实录，适配待办）**：①MapView/GL 只渲染顶部
-  ~400px 横带（Surface 热换 800x400→700x1190 后 VirtualDisplay 未重建/重布局，旧尺寸
-  直灌新表面）；②车箭头锚点偏至地图带右缘（锚点按新宽解算、渲染区还是旧几何）；
-  ③车速环按 metrics 参数化落位正常（几何参数化链路本身是通的）——修复点应在
-  CarMapDisplay 的 VD/Surface 热换重排（onSurfaceResized 已有宽高比重排逻辑，竖屏
-  大尺寸变化未覆盖）。竖屏专项风险面：车速环 `speedBadgeFits` 极窄守卫、右竖排
-  mapActionStrip（宿主竖屏 chrome 布局不同）、卡片/面板宽随 contentWidth 自适应、
-  `AHEAD_FRAC` 锚点分数基准、`safeMapScale`。几何断言跑 `CarUiGeometryTest`
-  （metrics 参数化构造竖屏实例）。
+  **尺寸热换重排已修（2026-12-11 二次定稿）**：`onSurfaceResized` 布局尺寸改取权威值
+  `CarMapControl.metrics`（attachSurface 在 VD resize 后、本方法前已写入新表面尺寸）；
+  **勿读 `context.resources.displayMetrics`**——vd.resize() 后 Display 指标/Resources
+  缓存异步更新，同步读拿旧值 → MapView 按旧值重排 = 地图残留旧尺寸（首次竖屏冒烟
+  实录：700x1190 表面上 800x400 横带，MATCH_PARENT 的 Compose 叠加层随窗口正常
+  自适应 = 诊断单证）。双向验证：横↔竖热切 + 冷路径竖屏，地图均满铺可用区。
+  真车语义：屏幕尺寸相对固定，尺寸变化只随重连发生 = attachSurface 热换路径
+  （vd.resize + setSurface + onSurfaceResized），冷路径 VD 按新尺寸直建本就正确。
+  **遗留观察（宿主行为，非 app 缺陷）**：①竖屏下宿主把媒体卡放**底部**（横屏在
+  右侧）——竖屏版分屏态，hostVisibleArea 内缩逻辑已覆盖；②宿主首页分屏态
+  mapActionStrip 不渲染（横竖同）；③车箭头锚点/车速环的导航态落位待导航回归
+  终验（idle 态本不显示）。竖屏专项风险面：车速环 `speedBadgeFits` 极窄守卫、
+  卡片/面板宽随 contentWidth 自适应、`AHEAD_FRAC` 锚点分数基准、`safeMapScale`。
+  几何断言跑 `CarUiGeometryTest`（metrics 参数化构造竖屏实例）。
 - 命令表：`dpad up/down/left/right/ur/ul/dr/dl/click/back/soft left/soft right/0-9/*/#/+`、
   `dpad rotate left/right`、`dpad flick left/right`；`keycode home/back/call/endcall/
   search/media*/navigation/tel`；`focus audio/nav/video`；`speed/accel/compass/gyro/
