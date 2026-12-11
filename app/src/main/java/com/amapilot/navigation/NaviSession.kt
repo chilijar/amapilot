@@ -563,6 +563,10 @@ object NaviSession {
         navi = null
         naviRunning = false
         _active.value = false
+        // 清残留位置：stop 后 StateFlow 残留断开前旧值，消费方（bestKnownPosition/
+        // 车机重连兜底/相机种子）误取会「位置退回导航开始位置」（AGENTS 已有
+        // liveFollowFix 的 isActive 门控教训——此处从源头清空，消费方双保险）
+        _location.value = null
         pointLimitKmh = 0
         zone = null
         zoneSawApproach = false

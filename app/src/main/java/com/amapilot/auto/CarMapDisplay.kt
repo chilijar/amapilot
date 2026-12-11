@@ -1473,11 +1473,17 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     private var issuedNorthUp = false
     private var issuedTilt = -1f
 
-    /** 最佳已知位置：会话位置（导航/巡航）优先，系统 lastKnown(GCJ) 兜底。 */
+    /** 最佳已知位置：会话位置（导航/巡航）优先，系统 lastKnown(GCJ) 兜底。
+     *  会话须按 isActive 门控——stop 后 StateFlow 残留断开前旧值，直接取会
+     *  复现「位置退回导航开始位置」（与 [liveFollowFix] 同规则）。 */
     private fun bestKnownPosition(): LatLng? {
-        val nav = NaviSession.location.value?.coord
+        val nav = if (NaviSession.isActive) NaviSession.location.value?.coord else null
         if (nav != null) return LatLng(nav.latitude, nav.longitude)
-        val cruise = com.amapilot.navigation.CruiseSession.location.value?.coord
+        val cruise = if (com.amapilot.navigation.CruiseSession.isActive) {
+            com.amapilot.navigation.CruiseSession.location.value?.coord
+        } else {
+            null
+        }
         if (cruise != null) return LatLng(cruise.latitude, cruise.longitude)
         return runCatching {
             com.amapilot.map.SystemLocations.lastKnownGcj(context)

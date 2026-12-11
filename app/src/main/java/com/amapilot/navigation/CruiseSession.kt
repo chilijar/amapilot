@@ -257,6 +257,8 @@ object CruiseSession {
         navi = null
         _active.value = false
         _state.value = CruiseState()
+        // 同 NaviSession：清残留位置，防停止后消费方取到断开前旧坐标回跳
+        _location.value = null
     }
 
     /** 两点球面距离（米）。 */

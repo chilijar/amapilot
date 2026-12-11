@@ -22,7 +22,16 @@ object AmapKey {
     fun isValidFormat(key: String): Boolean =
         Regex("^[0-9a-fA-F]{32}$").matches(key.trim())
 
-    /** 进程启动早期调用（MainActivity / CarAppService onCreate）：有覆盖即注入。 */
+    /**
+     * 进程启动早期调用（MainActivity / CarAppService / Application onCreate）：有覆盖
+     * 即注入。**同 key 进程内只注入一次**：setApiKey 会重置 SDK 隐私静态，中段重放
+     * （车机会话存活时点手机图标 → MainActivity.onCreate）会杀死运行中的引擎定位流
+     * （真车 2026-12 回归实录：位置停止更新 + 结束导航后退回起点）。key 变化
+     * （设置页/引导页新存）仍即时注入，注入后立即强制重注入隐私自愈。
+     */
+    @Volatile
+    private var injectedKey: String? = null
+
     fun apply(context: Context) {
         val key = Prefs.amapApiKey(context)
         if (key.isBlank()) return
@@ -30,11 +39,24 @@ object AmapKey {
             android.util.Log.w("AmapKey", "override key malformed, ignore: $key")
             return
         }
+        if (injectedKey == key) {
+            android.util.Log.i("AmapKey", "same key already injected in this process, skip")
+            return
+        }
         // 地图引擎与导航引擎各自的静态注入点
         runCatching { MapsInitializer.setApiKey(key) }
             .onFailure { android.util.Log.w("AmapKey", "maps setApiKey failed", it) }
         runCatching { com.amap.api.navi.AMapNavi.setApiKey(context, key) }
             .onFailure { android.util.Log.w("AmapKey", "navi setApiKey failed", it) }
+        injectedKey = key
+        // setApiKey 重置隐私静态 → 立即重注入收敛（已同意时），调用方无须再补 assert
+        if (context.getSharedPreferences("amapilot_prefs", Context.MODE_PRIVATE)
+                .getBoolean("privacy_agreed", false)
+        ) {
+            AmapPrivacy.assertForced(context)
+        } else {
+            AmapPrivacy.invalidate()
+        }
     }
 
     /** manifest 内置 key（本地构建取自 local.properties/env；Release 产物恒为空 =

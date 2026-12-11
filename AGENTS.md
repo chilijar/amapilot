@@ -288,6 +288,24 @@ app/src/main/java/com/amapilot/
   `startGPS()`，`stop()` 对称 `stopGPS()`；②搜索+定位模块隐私静态独立于 maps，须
   分别 `updatePrivacy*`（`AmapPrivacy.assert`）；③带 location+距离排序的关键字搜索退化
   为周边搜 → 主搜索用 city+cityLimit 恢复全城。
+- **SDK 静态注入是进程级一次性动作，中段重放即杀人（2026-12 真车回归实录，勿回退）**：
+  车机连接时进程由 CarAppService 冷启（AmapilotApp.onCreate 注入链已完成）、AMapNavi
+  引擎定位流运行中；此时点手机 app 图标 → MainActivity.onCreate 重放
+  `AmapKey.apply`（setApiKey 重置 SDK 隐私静态）+ `AmapPrivacy.assert`（updatePrivacy*
+  直写定位模块静态）——运行中的定位客户端撞上静态翻转即死亡（AmapPrivacy 注释
+  「未注入时导航位置流首 fix 后冻死」的运行中变体）＝真车症状「车连时点图标 →
+  位置停止更新，结束导航后位置退回导航开始位置」。修复（三闸 + 陈旧值清理）：
+  ①`AmapKey.apply` 同 key 进程内只注入一次（key 变化仍即时注入，注入后自带
+  assertForced 自愈隐私）；②`AmapPrivacy.assert` 进程内幂等（`asserted` 标志，
+  setApiKey 真注入时 invalidate 重开）；③MainActivity prewarm 车机连接态跳过
+  （不建永不挂窗的引擎，见下方无窗口条目）+ onResume/连接态翻转统一
+  `syncEngineRendering`（车连时手机引擎保持暂停=与「手机后台+车机渲染」已验证形态
+  对齐，旧逻辑 resume 无表面引擎与车机抢渲染锁）；④`NaviSession/CruiseSession.stop`
+  清 `_location` 残留 + `bestKnownPosition` 按 isActive 门控（对齐 liveFollowFix 既有
+  规则，防「结束导航退回起点」类回跳）。验证：图标回归时 logcat 应见
+  `AmapKey: same key already injected in this process, skip`，且 `LocFix` 的 `navi`
+  标签持续面包屑（旧代码此点后静默）。各进程入口（AmapilotApp/MainActivity/
+  CarAppService/ShareReceive）的注入调用保持原样——幂等化后冷启动行为不变。
 - **AA 车机 GPS/车速 = CarHardwareManager（投影可用、逐车型可用性不同）**：Car App
   Library `hardware.info` 包（AA 6.7+，`RequiresCarApi(3)`，CarInfo/CarValue 带
   `@ExperimentalCarApi` 须 `@OptIn`）：`CarSensors.addCarHardwareLocationListener`

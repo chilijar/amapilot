@@ -51,14 +51,7 @@ class MainActivity : ComponentActivity() {
     /** 可见性 → 共享地图引擎渲染开关：后台不渲染，避免与车机引擎争抢全局渲染锁。 */
     override fun onResume() {
         super.onResume()
-        com.amapilot.map.MapHolder.resume()
-        // 手机前台：暂停车机渲染（双引擎串行，防渲染锁争抢）。车连辅助态例外——
-        // CarConnectedScreen 不占渲染锁，暂停车机会因 AA 半遮不触发 onPause 而冻死
-        if (com.amapilot.auto.CarMapControl.carConnected.value) {
-            com.amapilot.auto.CarMapControl.resumeCarRendering()
-        } else {
-            com.amapilot.auto.CarMapControl.pauseCarRendering()
-        }
+        syncEngineRendering()
     }
 
     override fun onPause() {
@@ -66,6 +59,25 @@ class MainActivity : ComponentActivity() {
         // 手机退后台：恢复车机地图渲染（此时手机引擎已停）
         com.amapilot.auto.CarMapControl.resumeCarRendering()
         super.onPause()
+    }
+
+    /**
+     * 双引擎渲染互斥编排（onResume 与车机连接态翻转共用）。
+     *
+     * 车机连接时手机屏恒为 [CarConnectedScreen]（无地图窗口）：手机引擎**保持暂停**、
+     * 车机独占渲染——与已验证的「手机后台 + 车机渲染」同形态。旧逻辑在此态仍
+     * `MapHolder.resume()` 恢复一个无表面的引擎（图标回归前台时还可能是 prewarm
+     * 建的从未挂窗实例），与车机引擎同抢渲染锁。未连接时相反：手机地图渲染、
+     * 车机 Presentation 暂停。
+     */
+    private fun syncEngineRendering() {
+        if (com.amapilot.auto.CarMapControl.carConnected.value) {
+            com.amapilot.map.MapHolder.pause()
+            com.amapilot.auto.CarMapControl.resumeCarRendering()
+        } else {
+            com.amapilot.map.MapHolder.resume()
+            com.amapilot.auto.CarMapControl.pauseCarRendering()
+        }
     }
 
     // ── 桌面快捷方式（App Shortcuts）意图：冷启动走 onCreate，热启动（singleTop）走 onNewIntent ──
@@ -147,14 +159,20 @@ class MainActivity : ComponentActivity() {
         // 诊断开关 amapilot_prewarm=0 可关闭预热（真车回归定位断流的排除法：预热把
         // 引擎 native 初始化提前到无窗口阶段，真机引擎对无窗口 onCreate 敏感——见
         // ClusterMapDisplay「无 window 时真机引擎不 load」实证；仿 amapilot_force_gps_navi
-        // 先例即时读 Settings.Global，onCreate 单次调用无需缓存）
+        // 先例即时读 Settings.Global，onCreate 单次调用无需缓存）。
+        // 车机会话存活时跳过：此时建的是一块**永不挂窗**的引擎（CarConnectedScreen
+        // 不组合 MapScreen），真机无窗口 onCreate 已证敏感；且引擎创建与正在导航的
+        // 车机引擎/AMapNavi 同进程并发初始化是未验证路径（2026-12 真车「车连时点
+        // 图标 → 位置停止更新」回归的嫌疑面之一）。断开后 MapScreen 组合时按需
+        // acquire，引擎冷启 2~4s 由加载占位层兜底。
         val prewarmOn = runCatching {
             android.provider.Settings.Global.getInt(contentResolver, "amapilot_prewarm", 1)
         }.getOrDefault(1) == 1
         if (prewarmOn &&
             prefs.getBoolean(KEY_PRIVACY_AGREED, false) &&
             bootFails < 2 &&
-            com.amapilot.settings.AmapKey.isConfigured(appContext)
+            com.amapilot.settings.AmapKey.isConfigured(appContext) &&
+            !com.amapilot.auto.CarMapControl.carConnected.value
         ) {
             android.os.Handler(mainLooper).post {
                 runCatching { com.amapilot.map.MapHolder.acquire(appContext) }
@@ -472,6 +490,20 @@ class MainActivity : ComponentActivity() {
                     // 判定只用会话级 carConnected（Surface 级会陈旧滞留，勿用）
                     val carConnected by com.amapilot.auto.CarMapControl.carConnected
                         .collectAsState()
+                    // 连接态翻转即时重排双引擎渲染归属（手机前台时连/断车机）：
+                    // 连接 → 手机引擎暂停、车机独占（对齐已验证的手机后台形态）；
+                    // 断开 → 手机引擎恢复、车机暂停。仅 RESUMED 态执行——后台断开
+                    // 不得唤醒手机引擎（onResume 会兜底重排）。
+                    androidx.compose.runtime.LaunchedEffect(Unit) {
+                        com.amapilot.auto.CarMapControl.carConnected.collect {
+                            if (lifecycle.currentState.isAtLeast(
+                                    androidx.lifecycle.Lifecycle.State.RESUMED
+                                )
+                            ) {
+                                syncEngineRendering()
+                            }
+                        }
+                    }
                     if (carConnected) {
                         CarConnectedScreen(departTick = departTick)
                     } else {

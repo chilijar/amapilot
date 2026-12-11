@@ -14,8 +14,28 @@ import com.amap.api.services.core.ServiceSettings
  */
 object AmapPrivacy {
 
-    /** 全模块隐私合规重注入（maps/navi + search + location；幂等，可多次调用）。 */
+    /**
+     * 进程内已注入标记（与隐私静态同生命周期：都是内存值，进程重启即失效）。
+     *
+     * **中段重注入是禁区（2026-12 真车回归实录）**：车机连接时进程由 CarAppService
+     * 冷启、注入链已完成、AMapNavi 引擎定位流运行中；此时点手机 app 图标触发
+     * MainActivity.onCreate 重放 assert（内部 updatePrivacy* 直写定位模块静态）+
+     * setApiKey（重置静态）——运行中的定位客户端撞上静态翻转即死亡（「未注入时
+     * 导航位置流首 fix 后冻死」的运行中变体）＝车机「位置停止更新，结束导航后
+     * 退回导航开始位置」。故 assert 进程内只真跑一次；[AmapKey.apply] 实际注入
+     * （setApiKey 重置静态）时经 [invalidate] 重开通道。
+     */
+    @Volatile
+    private var asserted = false
+
+    /** 全模块隐私合规重注入（maps/navi + search + location；进程内幂等）。 */
     fun assert(context: Context) {
+        if (asserted) return
+        assertForced(context)
+    }
+
+    /** 无条件重注入（进程首跑 + setApiKey 重置静态后的恢复通道）。 */
+    fun assertForced(context: Context) {
         runCatching { MapsInitializer.updatePrivacyShow(context, true, true) }
             .onFailure { android.util.Log.w("AmapPrivacy", "maps show failed", it) }
         runCatching { MapsInitializer.updatePrivacyAgree(context, true) }
@@ -31,5 +51,11 @@ object AmapPrivacy {
         runCatching {
             com.amap.api.location.AMapLocationClient.updatePrivacyAgree(context, true)
         }.onFailure { android.util.Log.w("AmapPrivacy", "location agree failed", it) }
+        asserted = true
+    }
+
+    /** 隐私静态已被 setApiKey 重置：下一次 [assert] 必须真跑。 */
+    fun invalidate() {
+        asserted = false
     }
 }
