@@ -110,6 +110,10 @@ data class NaviRouteOption(
  */
 /** 到达后展示到达态并自动返回巡航的延迟。 */
 private const val ARRIVED_CRUISE_DELAY_MS = 2000L
+
+/** 模拟导航引擎默认车速（km/h）：速度覆盖被取消时用于恢复（实测默认值）。 */
+private const val EMULATOR_DEFAULT_KMH = 60
+
 /** 途中重算标志的自动清零兜底（引擎算路回调丢失时不至于永久加载态）。 */
 private const val RECALC_TIMEOUT_MS = 20_000L
 
@@ -217,6 +221,68 @@ object NaviSession {
     /** 导航类型（EMULATOR / GPS）。 */
     private var emulatorNavi = false
     private var arrivalJob: kotlinx.coroutines.Job? = null
+
+    /** 模拟速度轮询句柄（见 [startEmuSpeedPoll]；null = 未在轮询）。 */
+    private var emuSpeedPoll: Runnable? = null
+
+    /**
+     * 模拟导航速度/暂停覆盖（调试旋钮，仅 EMULATOR 模式挂载、导航中每秒轮询、改值
+     * 即时生效）：
+     * - `Settings.Global amapilot_emu_speed`：速度，单位同引擎
+     *   [AMapNavi.setEmulatorNaviSpeed]（km/h）；未设置（-1）= 引擎默认
+     *   [EMULATOR_DEFAULT_KMH]（删除设置即恢复）。注意引擎有速度下限（设 0 实测
+     *   仍 ~9km/h），真正停车用暂停旋钮；
+     * - `Settings.Global amapilot_emu_pause`：1 = [AMapNavi.pauseNavi] 真正停车
+     *   （转角观察：路口前归零后静止截图），0 = [AMapNavi.resumeNavi]。
+     * （2026-12 转角圆滑验证）。[stop] 摘除轮询。
+     */
+    private fun startEmuSpeedPoll(context: Context, navi: AMapNavi) {
+        stopEmuSpeedPoll()
+        var appliedSpeed = Int.MIN_VALUE
+        var appliedPause = Int.MIN_VALUE
+        val r = object : Runnable {
+            override fun run() {
+                val cr = context.contentResolver
+                val kmh = runCatching {
+                    android.provider.Settings.Global.getInt(cr, "amapilot_emu_speed", -1)
+                }.getOrDefault(-1)
+                if (kmh != appliedSpeed) {
+                    if (kmh in 0..120) {
+                        appliedSpeed = kmh
+                        runCatching { navi.setEmulatorNaviSpeed(kmh) }
+                            .onFailure {
+                                android.util.Log.w("NaviSession", "setEmulatorNaviSpeed($kmh) failed", it)
+                            }
+                        android.util.Log.i("NaviSession", "emulator speed -> $kmh")
+                    } else if (appliedSpeed != Int.MIN_VALUE) {
+                        // 覆盖被取消（删除设置）：恢复引擎默认 ~60km/h
+                        appliedSpeed = kmh
+                        runCatching { navi.setEmulatorNaviSpeed(EMULATOR_DEFAULT_KMH) }
+                        android.util.Log.i("NaviSession", "emulator speed -> default ($EMULATOR_DEFAULT_KMH)")
+                    }
+                }
+                val pause = runCatching {
+                    android.provider.Settings.Global.getInt(cr, "amapilot_emu_pause", 0)
+                }.getOrDefault(0)
+                if (pause != appliedPause && pause in 0..1) {
+                    appliedPause = pause
+                    runCatching { if (pause == 1) navi.pauseNavi() else navi.resumeNavi() }
+                        .onFailure {
+                            android.util.Log.w("NaviSession", "emulator pause($pause) failed", it)
+                        }
+                    android.util.Log.i("NaviSession", "emulator pause -> $pause")
+                }
+                if (emuSpeedPoll === this) mainHandler.postDelayed(this, 1_000L)
+            }
+        }
+        emuSpeedPoll = r
+        mainHandler.post(r)
+    }
+
+    private fun stopEmuSpeedPoll() {
+        emuSpeedPoll?.let { mainHandler.removeCallbacks(it) }
+        emuSpeedPoll = null
+    }
     private val scope =
         kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.SupervisorJob() +
@@ -384,6 +450,8 @@ object NaviSession {
         GuidanceController.reset()
         InternalRoadMute.reset()
         navi.setMultipleRouteNaviMode(true)
+        // 模拟导航速度覆盖（调试旋钮，见 [startEmuSpeedPoll]）
+        if (emulator) startEmuSpeedPoll(context.applicationContext, navi)
         val started = navi.startNavi(if (emulator) NaviType.EMULATOR else NaviType.GPS)
         naviRunning = started
         // v11 引擎 GPS 不随 startNavi 隐式启动（EMULATOR 走引擎模拟不启 GPS）
@@ -603,6 +671,7 @@ object NaviSession {
     fun stop() {
         arrivalJob?.cancel()
         arrivalJob = null
+        stopEmuSpeedPoll()
         listener?.let { navi?.removeAMapNaviListener(it) }
         listener = null
         navi?.let { n ->
