@@ -40,7 +40,9 @@ data class CruiseState(
     val cameras: List<CameraAlert> = emptyList(),
     val congestion: CongestionAlert? = null,
     val distanceMeters: Int = 0,
-    val durationSeconds: Int = 0
+    val durationSeconds: Int = 0,
+    /** 停车态（[StandstillGate] 判定）：速度已归零 + 显示位冻结死区。 */
+    val standstill: Boolean = false
 )
 
 /** 巡航会话：无起终点导航（[AMapNavi.startAimlessMode]），聚合电子眼/拥堵/统计
@@ -72,6 +74,9 @@ object CruiseSession {
 
     /** 真机路径：速度独家取系统 GPS（m/s→km/h 单位确定）；EMULATOR 取 NaviInfo。 */
     private var speedFromGps = false
+
+    /** 停车态判定（系统 GPS 速度路径的速度归零 + 显示位冻结死区，见 [StandstillGate]）。 */
+    private val standstillGate = StandstillGate()
 
     /** 引擎位置流最近一拍时间（0=从未）：活跃时系统 GPS 让位，防双写交替跳。 */
     private var lastEngineLocAt = 0L
@@ -183,14 +188,34 @@ object CruiseSession {
             // 引擎 NaviInfo.currentSpeed 不可靠（恒 0）。seed 回放的旧 fix 须过滤
             val fresh = android.os.SystemClock.elapsedRealtimeNanos() -
                 location.elapsedRealtimeNanos < SPEED_FRESH_NS
-            val speedKmh = when {
-                com.amapilot.auto.CarSensorRelay.speedMps.value != null -> null
-                fresh -> (location.speed * 3.6f).toInt()
+            // 停车判定帧（车表速度与 GPS 速度同喂——车表停车归 0 同样可判；
+            // 无速度样本的 stale seed 保持上判）
+            val carSpeedMps = com.amapilot.auto.CarSensorRelay.speedMps.value
+            val gateSpeedKmh = when {
+                carSpeedMps != null -> carSpeedMps * 3.6f
+                fresh -> location.speed * 3.6f
+                else -> Float.NaN
+            }
+            val stoppedNow = if (gateSpeedKmh.isNaN()) _state.value.standstill
+            else standstillGate.update(
+                location.latitude, location.longitude, gateSpeedKmh,
+                android.os.SystemClock.elapsedRealtime(),
+                authoritative = carSpeedMps != null
+            )
+            // 停车态速度归零（仅 GPS 路径；车表速度由独立 collector 写入）
+            val speedKmh: Int? = when {
+                carSpeedMps != null -> null
+                fresh -> if (stoppedNow) 0 else (location.speed * 3.6f).toInt()
                 else -> null
             }
             // 引擎位置流活跃：仅更新速度，位置让位（防双写交替跳）
             if (now - lastEngineLocAt < ENGINE_LOC_STALE_MS) {
-                speedKmh?.let { v -> _state.value = _state.value.copy(speedKmh = v) }
+                if (speedKmh != null || stoppedNow != _state.value.standstill) {
+                    _state.value = _state.value.copy(
+                        speedKmh = speedKmh ?: _state.value.speedKmh,
+                        standstill = stoppedNow
+                    )
+                }
                 return@LocationListener
             }
             // 系统 GPS 为 WGS84，地图/引擎均按 GCJ-02 消费：统一转换
@@ -212,7 +237,14 @@ object CruiseSession {
                 "sys", gcj.lat, gcj.lng,
                 "provider=${location.provider} fresh=$fresh"
             )
-            _state.value = speedKmh?.let { v -> _state.value.copy(speedKmh = v) } ?: _state.value
+            _state.value = if (speedKmh != null || stoppedNow != _state.value.standstill) {
+                _state.value.copy(
+                    speedKmh = speedKmh ?: _state.value.speedKmh,
+                    standstill = stoppedNow
+                )
+            } else {
+                _state.value
+            }
             val injected = android.location.Location(location).apply {
                 latitude = gcj.lat
                 longitude = gcj.lng
@@ -247,6 +279,7 @@ object CruiseSession {
         lastEngineLocAt = 0L
         lastFineLocAt = 0L
         limitAnchor = null
+        standstillGate.reset()
         aimlessListener = null
         naviListener = null
         navi?.let { n ->

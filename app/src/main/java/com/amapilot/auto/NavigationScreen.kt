@@ -36,6 +36,10 @@ private const val DR_SMOOTH_SNAP_M = 60.0
  *  滞后累积到 snap 阈值 = 周期性顿挫。 */
 private const val DR_SMOOTH_BASE_RATE_MS = 4f
 
+/** 停车冻结死区（米）：停车态下 fix 游走在该死区内不驱动显示位（GPS 静止游走
+ *  ±3~15m 是噪声；超出 = 真位移，恢复恒速吸收——会话侧锚点逃逸兜底同语义）。 */
+private const val DR_STANDSTILL_BAND_M = 12.0
+
 /**
  * 车机单屏：按会话状态渲染空闲/导航/巡航三态模板。
  *
@@ -181,6 +185,12 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                     CruiseSession.isActive -> CruiseSession.state.value.speedKmh.toFloat()
                     else -> 0f
                 }
+                // 停车态（会话判定，车表优先）：速度已归零，fix 游走死区内冻结显示位
+                val stopped = when {
+                    NaviSession.isActive -> NaviSession.state.value.standstill
+                    CruiseSession.isActive -> CruiseSession.state.value.standstill
+                    else -> false
+                }
                 // 航向：引擎路匹配航向优先；GPS 航向仅行驶中可信（静止时漂移/归 0），
                 // 传 0 = Presentation 层 sticky 保持最近解算航向
                 val bearing = when {
@@ -284,6 +294,9 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                             smoothLat = frameLat
                             smoothLng = frameLng
                         }
+                        // 停车冻结：GPS 静止游走 ≤死区不追（速度已归零 → 外推停）；
+                        // 超出死区 = 真位移，恢复恒速吸收（会话侧锚点逃逸兜底同语义）
+                        stopped && errM <= DR_STANDSTILL_BAND_M -> Unit
                         errM > 0.1 -> {
                             // 速率 = 基础 + 车速×1.0：稳态与目标同速锁定，修正按富余速率吸收
                             val rate = DR_SMOOTH_BASE_RATE_MS + stateMs
@@ -298,7 +311,8 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                 android.util.Log.d(
                     "CarMapDisplay",
                     "follow: src=$frameSrc vMs=${vMs.toInt()} cap=${fixCapMs.toInt()} " +
-                        "age=${ageMs}ms err=${"%.1f".format(smoothErrM)}m"
+                        "age=${ageMs}ms err=${"%.1f".format(smoothErrM)}m" +
+                        (if (stopped) " stop" else "")
                 )
                 CarMapControl.moveCamera(
                     smoothLat, smoothLng, bearing, speedKmh, maneuverRemain

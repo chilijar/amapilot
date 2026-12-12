@@ -49,6 +49,11 @@ data class NaviState(
     val currentRoad: String = "",
     val speedKmh: Int = 0,
     val limitKmh: Int = 0,
+    /** 停车态（[StandstillGate] 判定）：速度已归零，显示层冻结车位（fix 游走死区）；
+     *  位置流保持原值，灰线/到达等消费方不受影响。 */
+    val standstill: Boolean = false,
+    /** 停车态（[StandstillGate] 判定）：速度已归零，显示层冻结车位（fix 游走死区）；
+     *  位置流保持原值，灰线/到达等消费方不受影响。 */
     /** 区间测速态（null=非区间；仅语音消费——车速环视觉不分区间，见 [SpeedZone]）。 */
     val speedZone: SpeedZone? = null,
     val arrived: Boolean = false
@@ -104,7 +109,6 @@ data class NaviRouteOption(
  */
 /** 到达后展示到达态并自动返回巡航的延迟。 */
 private const val ARRIVED_CRUISE_DELAY_MS = 2000L
-
 /** 途中重算标志的自动清零兜底（引擎算路回调丢失时不至于永久加载态）。 */
 private const val RECALC_TIMEOUT_MS = 20_000L
 
@@ -437,6 +441,9 @@ object NaviSession {
 
     private var rerouteBaseline: Pair<Int, Int>? = null
 
+    /** 停车态判定（速度归零 + 显示位冻结死区，见 [StandstillGate]）。 */
+    private val standstillGate = StandstillGate()
+
     /** 换路收尾：同路线（len<5% 且 time<10%）或选项 <2 时轮换策略重算一次。 */
     private fun settleReroute(navi: AMapNavi) {
         if (!reroutePending) return
@@ -583,6 +590,7 @@ object NaviSession {
         destination = null
         destinationName = ""
         setRecalculating(false)
+        standstillGate.reset()
         VoiceSpeaker.shutdown()
         GuidanceController.reset()
         InternalRoadMute.reset()
@@ -691,6 +699,30 @@ object NaviSession {
                             "but linksAhead=$linksAhead — count heuristic would misguide"
                     )
                 }
+                // 停车判定帧 + 速度证据优先级（对齐巡航态仲裁，2026-12 真车反馈）：
+                // 车表轮速（CarSensorRelay：停车恒 0 无多普勒/地图匹配噪声）>
+                // 引擎速度（手机单机导航/无通道车兜底，静止噪声 2~5km/h 靠
+                // EMA+锚点逃逸判）。车表速度通道仅 AA 会话期间存在，手机屏导航
+                // 时 relay 未运行 → 恒走引擎路径，行为不变。
+                val carKmh = com.amapilot.auto.CarSensorRelay.speedMps.value
+                    ?.let { (it * 3.6f).coerceAtLeast(0f) }
+                val stoppedNow = _location.value?.coord?.let { c ->
+                    standstillGate.update(
+                        c.latitude, c.longitude,
+                        carKmh ?: info.currentSpeed.toFloat(),
+                        android.os.SystemClock.elapsedRealtime(),
+                        authoritative = carKmh != null
+                    )
+                } ?: if (carKmh != null) {
+                    // 位置流缺失但车表活着：轮速判据不需要位置
+                    standstillGate.update(
+                        0.0, 0.0, carKmh,
+                        android.os.SystemClock.elapsedRealtime(),
+                        authoritative = true
+                    )
+                } else {
+                    _state.value.standstill
+                }
                 _state.value = _state.value.copy(
                     iconType = info.iconType,
                     actionText = actionText(info.iconType),
@@ -705,7 +737,13 @@ object NaviSession {
                     stepIndex = info.curStep,
                     stepRemainSeconds = info.curStepRetainTime,
                     currentRoad = info.currentRoadName.orEmpty(),
-                    speedKmh = info.currentSpeed // NaviInfo.currentSpeed 已是 km/h
+                    // 速度优先级（对齐巡航态）：停车归零 > 车表轮速 > 引擎兜底
+                    speedKmh = when {
+                        stoppedNow -> 0
+                        carKmh != null -> carKmh.toInt()
+                        else -> info.currentSpeed
+                    },
+                    standstill = stoppedNow
                 )
                 // 内部道路播报降噪（见 InternalRoadMute）：喂 link/路名信号；
                 // 出区事件 = 强制播报当前机动（"出小区后的第一个操作"）
