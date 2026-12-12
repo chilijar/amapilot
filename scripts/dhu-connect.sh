@@ -4,7 +4,7 @@
 # 用法:
 #   scripts/dhu-connect.sh          # 完整流程：环境自检 + 手机端拉起 + DHU 连接（前台窗口）
 #   scripts/dhu-connect.sh --prep   # 一次性环境准备（模拟器改 /product 装 AA 8.1，需重启模拟器后执行）
-#   DHU_PORTRAIT=1 ...              # 主屏竖屏 480x800（横竖双屏验证，见 dhu-portrait.ini）
+#   DHU_PORTRAIT=1 ...              # 主屏竖屏 720x1280 → Surface 700x1190（横竖双屏验证，见 dhu-portrait.ini）
 #
 # 前置依赖:
 #   - 模拟器已用 -writable-system 启动（本脚本检测并提示）
@@ -21,7 +21,9 @@ FAKETIME_SO="$(dirname "$0")/../build/dhu-faketime.so"
 CLUSTER_INI="$(dirname "$0")/dhu-cluster.ini"
 CLUSTER_DISPLAY_INI="$(dirname "$0")/dhu-cluster-display.ini"
 PORTRAIT_INI="$(dirname "$0")/dhu-portrait.ini"
-AA_APK="$(ls "$HOME"/Downloads/com.google.android.projection.gearhead_8.1.626424-*.apk 2>/dev/null | head -1)"
+# AA_APK：8.1 时代 prep 用（--prep 装 priv-app）；17.8+ 环境无此文件不能让脚本
+# 哑退（ls 空匹配 × pipefail × set -e = 静默退出）——容错取值，仅缺文件时 prep 报错
+AA_APK="$(ls "$HOME"/Downloads/com.google.android.projection.gearhead_8.1.626424-*.apk 2>/dev/null | head -1 || true)"
 GH=com.google.android.projection.gearhead
 
 [ -x "$ADB" ] || { echo "缺 adb: $ADB"; exit 1; }
@@ -102,7 +104,7 @@ sleep 2
 #    d. DHU_CLUSTER=1 追加 dhu-cluster.ini：开仪表板模拟窗口（验证 updateTrip 推送）
 #    e. DHU_CLUSTER_DISPLAY=1 追加 dhu-cluster-display.ini：富仪表板屏（app 自绘，需 DHU 2.1+
 #       经 DHU_BIN 指定；可与 d 同时开）
-#    f. DHU_PORTRAIT=1 追加 dhu-portrait.ini：主屏竖屏 480x800（横竖双屏验证）
+#    f. DHU_PORTRAIT=1 追加 dhu-portrait.ini：主屏竖屏 720x1280 → Surface 700x1190（横竖双屏验证）
 DHU_ARGS=(-a -i hybrid)
 if [ "${DHU_PORTRAIT:-0}" = "1" ]; then
     [ -f "$PORTRAIT_INI" ] || { echo "缺 $PORTRAIT_INI"; exit 1; }
