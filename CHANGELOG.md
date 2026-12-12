@@ -3,6 +3,54 @@
 本项目的所有显著变更都记录在此文件中。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)，发布由 `v*` tag 驱动。
 
+> 从 0.28.0 起条目用英文书写，发布时由 `scripts/release-notes.sh` 取出对应版本的段落，
+> 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
+> 每次发版前先在文件顶部写好新版本的一段，再打 tag。
+
+## [0.28.0] - 2026-12-12
+
+### Added
+
+- Route corners are drawn with a uniform small arc on the phone, the car
+  screen, the instrument cluster and the route preview, so a turn no longer
+  ends in a hard angle.
+- Navigation speed prefers the car speedometer over the engine speed, as
+  cruise mode already did. Phone-only navigation is unchanged.
+- Emulator navigation can be slowed down and paused while running
+  (`amapilot_emu_speed`, `amapilot_emu_pause`), which makes it possible to
+  stop before a junction and check the route geometry.
+
+### Changed
+
+- Maneuver distances on turn cards, in concise guidance and on the trip push
+  now count down to the stop line instead of the middle of the junction. The
+  lead is 15 m by default and grows where the route starts turning before the
+  maneuver point, about 60 m at a large junction.
+- The car overview fits the route from the current position to the
+  destination instead of the whole route, and refits while driving once the
+  remaining distance halves.
+- After a pan or a pinch the map stays where the driver put it until the
+  recenter button is pressed or 30 seconds pass without input. The manual
+  zoom hold was 15 seconds. This applies to the car map and to the phone TBT
+  and cruise screens.
+
+### Fixed
+
+- A parked car no longer shows a creeping 2-5 km/h or a jittering position:
+  the speed is set to zero and the position is held while the car is stopped.
+- Car screen in portrait: the map is re-laid out from the real surface size
+  after a resolution change, and the speed badge, trip card and button row
+  stay clear of the media cards at the bottom.
+- `scripts/dhu-connect.sh` no longer exits silently when the Android Auto
+  8.1 apk is not installed.
+
+### Still to check on a real car
+
+- Speed zeroing and position hold while parked.
+- The camera staying put after a pan or a pinch.
+- The stop line lead: whether the countdown reaches zero at the stop line,
+  especially at large junctions.
+
 ## [0.21.0] - 2026-11-25
 
 ### 新增
