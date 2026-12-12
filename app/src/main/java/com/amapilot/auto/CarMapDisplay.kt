@@ -25,6 +25,8 @@ import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
 import com.amapilot.map.carAwareGpsSource
 import com.amapilot.navigation.NaviSession
+import com.amapilot.navigation.RouteSmoothing
+import com.amapilot.navigation.USER_CAM_IDLE_MS
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,6 +54,9 @@ private const val PAN_FLATTEN_PX = 60f
 
 /** 全览/选路做边界拟合时，在可见区内缩之外再加的留白（px）。 */
 private const val OVERVIEW_PADDING = 80
+
+/** 全览行驶中自动重取景阈值：剩余里程降到上次取景的该比例以下即重取景（半程一跳）。 */
+private const val OVERVIEW_REFIT_FRAC = 0.5
 private const val ROUTE_SEL_PADDING = 90
 
 /** 选路路径按车位截断时向前多留的顶点数（视觉衔接，线头略压在车位后方）。 */
@@ -64,7 +69,6 @@ private val ROUTE_COLOR = android.graphics.Color.rgb(0x1A, 0x73, 0xE8)
 // 目标曲线与平滑参数单一来源 = [com.amapilot.navigation.AutoZoom]
 // 每帧航向逼近步长（度；时间归一 = 1s 最多 32°）：低于城市弯道角速度会弯中落后。
 private const val BEARING_STEP = 8f
-private const val MANUAL_ZOOM_HOLD_MS = 15_000L  // 手动缩放后保持时长
 // 稳态跟随相机 glide 时长 = **帧周期**（250ms）：每拍动画走完即被下一拍接续；
 // 长于帧周期会在减速曲线中途重启 = 速度脉动。可用 amapilot_follow_anim_ms 覆盖。
 private const val FOLLOW_ANIM_MS = 250L
@@ -1027,6 +1031,22 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     @Volatile
     private var follow = true
 
+    /** 最近一次用户相机手势（拖动/拖偏后缩放）时刻（0=未拖偏）：闲置满
+     *  [USER_CAM_IDLE_MS] 自动恢复跟随（见 [resumeFollowIfIdle]）。 */
+    private var userCamLastGestureMs = 0L
+
+    /** 用户拖偏态闲置超时 → 自动回正（点回中钮随时回正；全览/选路是显式态，
+     *  不参与超时）。2026-12 真车反馈：导航中拖动/缩放后被自动拖回，希望更持久。 */
+    private fun resumeFollowIfIdle(now: Long): Boolean {
+        if (userCamLastGestureMs == 0L) return false
+        if (CarMapControl.cameraMode.value == CarMapControl.CameraMode.OVERVIEW) return false
+        if (CarMapControl.routeSelect.value != null) return false
+        if (now - userCamLastGestureMs < USER_CAM_IDLE_MS) return false
+        Log.i(TAG, "user camera idle ${now - userCamLastGestureMs}ms -> auto recenter")
+        CarMapControl.recenter()
+        return true
+    }
+
     @Volatile
     private var lastLat = 0.0
     @Volatile
@@ -1310,6 +1330,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         passedPolyline = null
         trafficPolyline = null
         routePts = emptyList()
+        routeSegOrig = IntArray(0)
         cumFromEnd = DoubleArray(0)
         routeLats = DoubleArray(0)
         routeLngs = DoubleArray(0)
@@ -1343,8 +1364,15 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         val a = aMap ?: return
         routePolyline?.remove()
         routePolyline = null
-        val points = if (NaviSession.isActive) NaviSession.routePoints.value.orEmpty() else emptyList()
+        // 转角圆滑（2026-12 真车反馈）：引擎路线在路口只有 1 个顶点 ≈ 路口中心，
+        // 描边 join 圆化不了几何硬折角。三层线（蓝主线/路况彩线/灰线）统一用
+        // 平滑点集——同几何保持"转角处灰线精确覆盖蓝线"的层叠不变量；灰线投影/
+        // 弧长表也随之建在平滑点集上。引擎数据不动（车道判定/外推/选路命中）。
+        val original = if (NaviSession.isActive) NaviSession.routePoints.value.orEmpty() else emptyList()
+        val smoothed = RouteSmoothing.smooth(original)
+        val points = smoothed.points
         routePts = points
+        routeSegOrig = smoothed.segOrig
         lastGrayRemain = 0
         lastGrayTickMs = 0L
         lastGrayDrawCum = -1.0
@@ -1371,7 +1399,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
                 )
             }.onFailure { Log.e(TAG, "route polyline add failed", it) }.getOrNull()
             // 路况细彩线（主线中央，z11；辅助信息，未知段同蓝隐形）
-            buildTrafficColors(points)?.let { colors ->
+            buildTrafficColors()?.let { colors ->
                 trafficPolyline = runCatching {
                     a.addPolyline(
                         PolylineOptions().addAll(points).width(glw(TRAFFIC_WIDTH))
@@ -1422,6 +1450,9 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     private var arrowMarker: Marker? = null
     private var passedPolyline: Polyline? = null
     private var routePts: List<LatLng> = emptyList()
+
+    /** 平滑线段 → 原始线段映射（`RouteSmoothing.smooth`；路况配色 link 定位用）。 */
+    private var routeSegOrig: IntArray = IntArray(0)
     private var lastGrayRemain = 0
     private var lastGrayTickMs = 0L
     // 灰线重绘节流账本（见 GRAY_REDRAW_ADVANCE_M）：-1 = 尚未画过（必画）
@@ -1649,8 +1680,10 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         updatePassedRoute(latitude, longitude)
         // 北向上模式：bearing 恒 0、tilt 0（2D 正北），位置仍跟随
         val northUp = CarMapControl.cameraMode.value == CarMapControl.CameraMode.NORTH
-        if (!follow) {
-            // 北向上视角（全览/选路/手拖压平）：相机 bearing 即当前值
+        if (!follow && !resumeFollowIfIdle(now)) {
+            // 北向上视角（全览/选路/手拖压平）：相机 bearing 即当前值；
+            // 用户拖偏态闲置超时则回正并落回下方常规跟随
+            maybeRefitOverview(now)
             updateArrow(a, latitude, longitude, wantB, cam.bearing)
             return
         }
@@ -1782,11 +1815,15 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     private var lastTrafficHash = 0
     private var trafficPolyline: Polyline? = null
 
-    /** 逐段路况色表（未知段=主线蓝，视觉隐形）；无路况数据返回 null。 */
-    private fun buildTrafficColors(points: List<LatLng>): List<Int>? {
+    /** 逐段路况色表（未知段=主线蓝，视觉隐形）；无路况数据返回 null。
+     *  平滑线段经 [routeSegOrig] 映射回原始线段定位 link（引擎 starts 是原始
+     *  坐标索引——色带边界仅在转角内 ≤ 一两个采样点漂移）。 */
+    private fun buildTrafficColors(): List<Int>? {
         val traffic = NaviSession.routeTraffic.value
         val starts = NaviSession.routeLinkStarts.value
-        if (traffic.isEmpty() || points.size < 2 || starts.size < 2) return null
+        if (traffic.isEmpty() || routePts.size < 2 || starts.size < 2 ||
+            routeSegOrig.size != routePts.size - 1
+        ) return null
         // 每 link 的路况：traffic 段按 linkIndex 升序给出（"自该 link 起 status"）
         val linkStatus = IntArray(starts.size - 1)
         var ti = 0
@@ -1798,11 +1835,11 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             }
             linkStatus[li] = cur
         }
-        // 坐标点 → link（starts 为缩放后坐标起点，末元素=points.size 哨兵）
-        val colors = ArrayList<Int>(points.size - 1)
+        // 平滑线段 → 原始线段 → link（starts 为缩放后坐标起点，末元素=哨兵）
+        val colors = ArrayList<Int>(routePts.size - 1)
         var li = 0
-        for (i in 0 until points.size - 1) {
-            while (li + 1 < linkStatus.size && starts[li + 1] <= i) li++
+        for (i in 0 until routePts.size - 1) {
+            while (li + 1 < linkStatus.size && starts[li + 1] <= routeSegOrig[i]) li++
             colors.add(trafficColorFor(linkStatus[li]))
         }
         lastTrafficHash = colors.hashCode()
@@ -1812,7 +1849,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     /** 路况变化检测（1Hz 轻扫；仅哈希变化才重建**细彩线**，主线不动）。 */
     private fun refreshTrafficColorsIfNeeded() {
         if (routePts.size < 2 || !NaviSession.isActive) return
-        val colors = buildTrafficColors(routePts) ?: return
+        val colors = buildTrafficColors() ?: return
         if (colors.hashCode() == lastTrafficHash && trafficPolyline != null) return
         val a = aMap ?: return
         Log.i(TAG, "traffic colors refreshed")
@@ -1951,10 +1988,34 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     private var panAccumPx = 0f
     private var panFlattened = false
 
+    /** 上次全览取景时的剩余弧长（米；-1 = 取的是全程/无投影）。 */
+    private var overviewFitRemain = -1.0
+
+    /** 上次全览取景时的拖拽累计（px）：用户在全览里拖过图后不再自动重取景。 */
+    private var overviewFitPanPx = 0f
+
+    /** 上次全览取景时刻（重取景节流）。 */
+    private var overviewFitAtMs = 0L
+
+    /** 全览态行驶中：剩余里程缩短到不足上次取景的一半、且用户未拖图 → 重取景，
+     *  全览始终是「当前位置→目的地」（显式全览才参与；拖偏态见 [resumeFollowIfIdle]）。 */
+    private fun maybeRefitOverview(now: Long) {
+        if (CarMapControl.cameraMode.value != CarMapControl.CameraMode.OVERVIEW) return
+        if (panAccumPx != overviewFitPanPx) return
+        val fit = overviewFitRemain
+        val remain = lastEffPosCum
+        if (fit <= 0.0 || remain <= 0.0 || remain > fit * OVERVIEW_REFIT_FRAC) return
+        if (now - overviewFitAtMs < 3_000L) return
+        Log.i(TAG, "overview refit: remain ${remain.toInt()}m (was ${fit.toInt()}m)")
+        showOverview()
+    }
+
     fun scrollBy(dx: Float, dy: Float) {
         if (!mapLoaded) return
         val a = aMap ?: return
         follow = false // 用户拖动：暂停跟随，定位按钮可回正
+        // 手势续期：闲置满 [USER_CAM_IDLE_MS] 自动回正（或随时点回中钮）
+        userCamLastGestureMs = android.os.SystemClock.elapsedRealtime()
         a.moveCamera(CameraUpdateFactory.scrollBy(dx, dy))
         // 累计拖拽超阈值：400ms 平滑切 2D 正上并点亮「返回导航视角」胶囊；
         // panFlattened 每轮拖拽只触发一次（recenter 复位）
@@ -1979,9 +2040,11 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     fun zoomBy(factor: Float) {
         Log.i(TAG, "presentation.zoomBy($factor) mapLoaded=$mapLoaded")
         if (!mapLoaded) return
-        // 手动缩放：15s 内自动缩放不接管
-        manualZoomUntilMs =
-            android.os.SystemClock.elapsedRealtime() + MANUAL_ZOOM_HOLD_MS
+        // 手动缩放：[USER_CAM_IDLE_MS] 内自动缩放不接管（拖偏态下相机本就冻结，
+        // 该时戳同时作为「用户相机」闲置计时的续期）
+        val now = android.os.SystemClock.elapsedRealtime()
+        manualZoomUntilMs = now + USER_CAM_IDLE_MS
+        if (userCamLastGestureMs != 0L) userCamLastGestureMs = now
         if (factor > 1f) aMap?.animateCamera(CameraUpdateFactory.zoomIn())
         else if (factor < 1f) aMap?.animateCamera(CameraUpdateFactory.zoomOut())
     }
@@ -2255,11 +2318,13 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     }
 
     /** 完整路线：2D 俯视缩放到路线边界（退出跟随；回正钮恢复 3D 跟随）。取景与选路共用
-     *  [fitPathsToVisible]；投影失败兜底 plain `newLatLngBounds`（先归零成 2D）。 */
+     *  [fitPathsToVisible]；投影失败兜底 plain `newLatLngBounds`（先归零成 2D）。
+     *  取景点集 = [overviewRemaining]（剩余路线）；行驶中剩余里程过半且用户未拖图时
+     *  自动重取景（见 [maybeRefitOverview]），全览始终是「当前位置→目的地」。 */
     fun showOverview() {
         if (!mapLoaded) return
-        val pts = NaviSession.routePoints.value ?: return
-        if (pts.size < 2) return
+        val full = NaviSession.routePoints.value ?: return
+        if (full.size < 2) return
         follow = false
         val a = aMap ?: return
         a.moveCamera(CameraUpdateFactory.changeTilt(0f))
@@ -2270,6 +2335,21 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         val cy = CarUiGeometry.mapCenterY(
             m, aheadPx(m),
             hasBottomCards = com.amapilot.navigation.NaviSession.isActive
+        )
+        // 展示层路线已圆滑（点数 ≠ 原始）：弧长表 cumFromEnd 与棘轮 lastEffPosCum
+        // 都建在展示层点集上，三者自洽 → 用展示层点集切片（与画面上的线同几何）
+        val pts = if (routePts.size >= 2 && cumFromEnd.size == routePts.size) {
+            overviewRemaining(routePts, cumFromEnd, lastEffPosCum)
+        } else {
+            full
+        }
+        overviewFitRemain = if (lastEffPosCum > 0) lastEffPosCum else -1.0
+        overviewFitPanPx = panAccumPx
+        overviewFitAtMs = android.os.SystemClock.elapsedRealtime()
+        // 诊断：取景点集应为剩余路线（行驶后 N < 全程 M）
+        Log.i(
+            TAG, "overview fit: ${pts.size}/${routePts.size} pts " +
+                "remain=${if (lastEffPosCum > 0) "${lastEffPosCum.toInt()}m" else "n/a"}"
         )
         if (fitPathsToVisible(a, listOf(pts), OVERVIEW_PADDING, cx, cy)) return
         val builder = LatLngBounds.builder()
@@ -2288,6 +2368,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     fun recenterToLast() {
         follow = true
         manualZoomUntilMs = 0L
+        userCamLastGestureMs = 0L
         panAccumPx = 0f
         panFlattened = false
         if (lastLat == 0.0 && lastLng == 0.0) {
@@ -2461,9 +2542,21 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             }
 
             !follow -> {
-                Log.i(TAG, "viewport ${m.contentWidth}x${m.contentHeight}: refit overview")
                 val a = aMap ?: return
-                showOverview()
+                if (CarMapControl.cameraMode.value == CarMapControl.CameraMode.OVERVIEW &&
+                    panAccumPx == overviewFitPanPx
+                ) {
+                    // 显式全览：可见区变了按新宽高比重取景（剩余路线）；
+                    // 用户在全览里拖过图则保持其视角
+                    Log.i(TAG, "viewport ${m.contentWidth}x${m.contentHeight}: refit overview")
+                    showOverview()
+                } else {
+                    // 用户拖偏态：保持用户摆好的相机（2026-12 真车反馈「拖动后被自动
+                    // 拖回」根因——宿主顶栏隐/显触发可见区变化，旧逻辑此处无条件
+                    // showOverview() = 跳到整条路线取景；拖偏态只在闲置超时/点回中
+                    // 时回正，见 resumeFollowIfIdle）
+                    Log.i(TAG, "viewport ${m.contentWidth}x${m.contentHeight}: keep panned camera")
+                }
                 if (lastLat != 0.0 || lastLng != 0.0) {
                     updateArrow(a, lastLat, lastLng, lastHeading, a.cameraPosition.bearing)
                 }

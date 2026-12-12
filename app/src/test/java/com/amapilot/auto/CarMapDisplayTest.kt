@@ -168,4 +168,22 @@ class CarMapDisplayTest {
         // 帽内正常推进
         assertEquals(970.0, ratchetBoundary(1000.0, 970.0, 1.0), 0.001)
     }
+
+    /** 全览取景 = 剩余路线（2026-12 真车反馈：行驶后展开全览应看「当前位置→目的地」）：
+     *  从车位弧长所在段的**前一顶点**起截到终点（车位入框）；无进展/无投影/数组
+     *  不一致回退全程。 */
+    @Test
+    fun `overview remaining slices from car arc position`() {
+        val pts = (0..4).map { com.amap.api.maps.model.LatLng(31.0 + it * 100 / 111_320.0, 121.0) }
+        val cum = doubleArrayOf(400.0, 300.0, 200.0, 100.0, 0.0)
+        // 车距终点 250m（顶点 1↔2 之间）：从顶点 1 起
+        assertEquals(pts.subList(1, 5), overviewRemaining(pts, cum, 250.0))
+        // 接近终点（距终点 80m，顶点 3↔4 之间）：只剩最后一段
+        assertEquals(pts.subList(3, 5), overviewRemaining(pts, cum, 80.0))
+        // 尚无进展 / 无投影 → 全程
+        assertEquals(pts, overviewRemaining(pts, cum, 400.0))
+        assertEquals(pts, overviewRemaining(pts, cum, -1.0))
+        // 弧长表与点集不一致 → 全程（不越界）
+        assertEquals(pts, overviewRemaining(pts, doubleArrayOf(400.0), 250.0))
+    }
 }
