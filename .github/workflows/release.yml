@@ -5,6 +5,15 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: >-
+          Existing tag whose GitHub Release description should be refreshed
+          from CHANGELOG.md (for example v0.28.0). Leave empty to run a normal
+          build.
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -12,10 +21,15 @@ permissions:
 jobs:
   build:
     name: Build & Release APK + AAB
+    # 手动运行且填了 release_tag = 只补填 Release 说明，不重新构建
+    if: github.event_name == 'push' || inputs.release_tag == ''
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Release 说明的回退需要完整的 tag 历史和提交记录
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -69,20 +83,54 @@ jobs:
           mv app/build/outputs/apk/release/app-release.apk "amapilot-${VERSION}-arm64.apk"
           mv app/build/outputs/bundle/play/app-play.aab "amapilot-${VERSION}-release.aab"
 
+      - name: Compose release notes
+        # 说明 = CHANGELOG.md 中对应版本的段落；没有则回退为按类型分组的提交标题
+        # （见 scripts/release-notes.sh）
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          PREV_TAG="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+          scripts/release-notes.sh "${GITHUB_REF_NAME#v}" "$PREV_TAG" > notes.md
+          echo "--- release notes ---"
+          cat notes.md
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: notes.md
           files: |
             amapilot-*.apk
             amapilot-*.aab
 
       - name: Upload artifact (manual run)
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag == ''
         uses: actions/upload-artifact@v4
         with:
           name: amapilot-release
           path: |
             amapilot-*.apk
             amapilot-*.aab
+
+  notes:
+    name: Refresh release description for an existing tag
+    # 补填已发布版本的说明：从 CHANGELOG.md 取该版本段落写回 Release，不重新构建
+    # （tag 指向的提交里还没有这段日志时用）
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compose release notes
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          scripts/release-notes.sh "${TAG#v}" > notes.md
+          echo "--- release notes ---"
+          cat notes.md
+
+      - name: Update release description
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: gh release edit "$TAG" --notes-file notes.md

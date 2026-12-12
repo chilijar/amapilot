@@ -434,6 +434,13 @@ app/src/main/java/com/amapilot/
 - 命名：类 PascalCase、函数 camelCase、常量 UPPER_SNAKE_CASE、资源 snake_case。
 - 提交：Conventional Commits（`type(scope): description`，英语）。**用户未明确要求时
   不创建/推送 tag**（release 由 `v*` tag 驱动）。
+- **Release 说明 = `CHANGELOG.md` 对应版本段**（0.28.0 起英文书写，位于文件顶部）：
+  发版前先在 CHANGELOG.md 顶部写好新版本的一段（Added / Changed / Fixed，必要时列出
+  待真车验证项），与升版本号一起提交，再打 tag。`release.yml` 推送 tag 后经
+  `scripts/release-notes.sh` 取出该段填入 GitHub Release 的说明；没有对应段落时回退为
+  按提交类型分组的英文标题（以 "Automatic release notes" 开头）。补填已发布版本：在
+  Actions 页手动运行 Release Build 并填 `release_tag`（如 `v0.28.0`），只更新说明、
+  不重新构建。本地预览：`scripts/release-notes.sh 0.28.0 v0.27.1`。
 
 ## 关键配置
 
