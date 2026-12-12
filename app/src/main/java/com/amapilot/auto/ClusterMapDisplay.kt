@@ -371,11 +371,14 @@ class ClusterMapPresentation(outerContext: Context, display: android.view.Displa
         if (!NaviSession.isActive) return
         val pts = NaviSession.routePoints.value.orEmpty()
         if (pts.isEmpty()) return
-        // 线宽走 GL 表面像素（= 屏上 px / viewScale）：dp 语义屏上恒定
+        // 线宽走 GL 表面像素（= 屏上 px / viewScale）：dp 语义屏上恒定；
+        // 转角圆滑与主屏同源（RouteSmoothing）
         val density = context.resources.displayMetrics.density
         routePolyline = runCatching {
             a.addPolyline(
-                PolylineOptions().addAll(pts).width(ROUTE_WIDTH_DP * density / viewScale)
+                PolylineOptions()
+                    .addAll(com.amapilot.navigation.RouteSmoothing.smoothPoints(pts))
+                    .width(ROUTE_WIDTH_DP * density / viewScale)
                     .color(ROUTE_COLOR).zIndex(10f)
                     .lineJoinType(PolylineOptions.LineJoinType.LineJoinRound)
                     .lineCapType(PolylineOptions.LineCapType.LineCapRound)

@@ -105,8 +105,9 @@ fun CruiseScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 用户拖动地图后暂停相机跟随，回中按钮恢复
+        // 用户拖动地图后暂停相机跟随，回中按钮恢复；闲置满 USER_CAM_IDLE_MS 也自动恢复
         var following by remember { androidx.compose.runtime.mutableStateOf(true) }
+        var lastTouchMs by remember { androidx.compose.runtime.mutableStateOf(0L) }
         var lastCamera by remember {
             androidx.compose.runtime.mutableStateOf<CameraPosition?>(null)
         }
@@ -115,9 +116,13 @@ fun CruiseScreen(
                 com.amapilot.map.MapHolder.reset(mapView).map.apply {
                     uiSettings.isZoomControlsEnabled = false
                     isTrafficEnabled = true
-                    // 拖动地图：暂停跟随（箭头仍随定位更新）
+                    // 拖动地图：暂停跟随（箭头仍随定位更新）；手势续期——闲置满
+                    // USER_CAM_IDLE_MS 自动恢复跟随（回中钮随时恢复）
                     setOnMapTouchListener { event ->
-                        if (event.action == android.view.MotionEvent.ACTION_MOVE) following = false
+                        if (event.action == android.view.MotionEvent.ACTION_MOVE) {
+                            following = false
+                            lastTouchMs = android.os.SystemClock.elapsedRealtime()
+                        }
                     }
                     // 预设巡航视野：远距离瞬移防闪跳；近距离保留当前相机，
                     // 由首个定位的 animateCameraTo 做入场飞行
@@ -197,6 +202,12 @@ fun CruiseScreen(
                     )
                 } else {
                     m.position = position
+                    // 拖偏后闲置超时 → 自动恢复跟随（与 TBT/车机同语义、同窗口）
+                    if (!following &&
+                        android.os.SystemClock.elapsedRealtime() - lastTouchMs > USER_CAM_IDLE_MS
+                    ) {
+                        following = true
+                    }
                     // 车头朝上：地图随行进方向旋转（无动画直接跟随，避免动画与更新频率竞争）
                     if (following) {
                         mapView.map.moveCamera(

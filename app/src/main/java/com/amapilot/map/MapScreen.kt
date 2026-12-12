@@ -1424,13 +1424,17 @@ private fun drawRoutes(
 ) {
     val map = mapView.map
     val polylines = mutableListOf<Polyline>()
-    // 选中路线最后添加，保证叠在备选路线上层
+    // 选中路线最后添加，保证叠在备选路线上层；转角圆滑与导航态同源（RouteSmoothing）
     routes.indices.sortedBy { it == selected }.forEach { index ->
         val route = routes[index]
         val color = if (index == selected) ROUTE_SELECTED_COLOR else ROUTE_ALT_COLOR
         val width = if (index == selected) 18f else 12f
         polylines += map.addPolyline(
-            PolylineOptions().addAll(route.points).width(width).color(color)
+            PolylineOptions()
+                .addAll(com.amapilot.navigation.RouteSmoothing.smoothPoints(route.points))
+                .width(width).color(color)
+                .lineJoinType(PolylineOptions.LineJoinType.LineJoinRound)
+                .lineCapType(PolylineOptions.LineCapType.LineCapRound)
         )
     }
     onUpdate(polylines)

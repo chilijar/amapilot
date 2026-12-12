@@ -163,6 +163,8 @@ fun TbtScreen(
         // OVERVIEW=全览；拖动 → followPaused，FOLLOW 态再点 = 回正
         var cameraMode by remember { androidx.compose.runtime.mutableStateOf(TbtCameraMode.FOLLOW) }
         var followPaused by remember { androidx.compose.runtime.mutableStateOf(false) }
+        // 最近一次地图手势时刻：拖偏/缩放后闲置满 [USER_CAM_IDLE_MS] 自动恢复跟随
+        var lastTouchMs by remember { androidx.compose.runtime.mutableStateOf(0L) }
         var lastCamera by remember {
             androidx.compose.runtime.mutableStateOf<com.amap.api.maps.model.CameraPosition?>(null)
         }
@@ -195,9 +197,13 @@ fun TbtScreen(
                 com.amapilot.map.MapHolder.reset(mapView).map.apply {
                     uiSettings.isZoomControlsEnabled = false
                     isTrafficEnabled = true
-                    // 拖动地图：暂停当前态的相机跟随（箭头仍随定位更新）
+                    // 拖动地图：暂停当前态的相机跟随（箭头仍随定位更新）；
+                    // 手势续期——闲置满 USER_CAM_IDLE_MS 自动恢复跟随（回中钮随时回正）
                     setOnMapTouchListener { event ->
-                        if (event.action == android.view.MotionEvent.ACTION_MOVE) followPaused = true
+                        if (event.action == android.view.MotionEvent.ACTION_MOVE) {
+                            followPaused = true
+                            lastTouchMs = android.os.SystemClock.elapsedRealtime()
+                        }
                     }
                     // 定位源 = 导航引擎位置（含 EMULATOR 模拟位置）
                     setLocationSource(naviLocationSource())
@@ -256,6 +262,9 @@ fun TbtScreen(
         LaunchedEffect(mapView) {
             // 速度档位状态机（dive 分级确认，与车机同源；本屏独立实例）
             val gearBox = com.amapilot.navigation.AutoZoom.GearBox()
+            // 停车冻结锚点（与车机 ticker 死区同语义）：fix 游走 ≤12m 不驱动箭头/相机
+            var holdLat = 0.0
+            var holdLng = 0.0
             NaviSession.location.collect { loc ->
                 val l = loc ?: return@collect
                 val lat = l.coord?.latitude ?: return@collect
@@ -267,6 +276,28 @@ fun TbtScreen(
                 }
                 // 自适应缩放（与车机同源 AutoZoom）：速度曲线 + 高速档位下探 + 临近机动按接近时间拉近
                 val st = NaviSession.state.value
+                // 拖偏/缩放后闲置超时 → 自动恢复跟随（回中钮随时回正；全览与步骤
+                // 预览是显式形态不超时）。与车机 resumeFollowIfIdle 同语义、同窗口
+                if (followPaused && previewStep == null &&
+                    cameraMode != TbtCameraMode.OVERVIEW &&
+                    android.os.SystemClock.elapsedRealtime() - lastTouchMs > USER_CAM_IDLE_MS
+                ) {
+                    followPaused = false
+                }
+                // 停车态：速度已归零（session 判定），fix 游走死区内冻结；超出 = 真位移
+                if (st.standstill) {
+                    val dLat = (lat - holdLat) * 111_320.0
+                    val dLng = (lng - holdLng) * 111_320.0 *
+                        kotlin.math.cos(Math.toRadians(lat))
+                    if (holdLat != 0.0 && kotlin.math.hypot(dLat, dLng) <= 12.0) {
+                        return@collect
+                    }
+                    holdLat = lat
+                    holdLng = lng
+                } else {
+                    holdLat = 0.0
+                    holdLng = 0.0
+                }
                 val gear = gearBox.update(
                     st.speedKmh.toFloat(), android.os.SystemClock.elapsedRealtime()
                 )
@@ -306,6 +337,9 @@ fun TbtScreen(
                             .anchor(0.5f, 0.5f)
                             .rotateAngle(0f)
                             .visible(!previewActive)
+                    )
+                    android.util.Log.d(
+                        "TbtOverlay", "arrow added map=${System.identityHashCode(mapView.map)} visible=${!previewActive}"
                     )
                     mapView.map.animateCameraTo(
                         com.amap.api.maps.CameraUpdateFactory.newCameraPosition(cameraPosition),
@@ -358,8 +392,16 @@ fun TbtScreen(
                 routePolyline = null
                 val points = pts.orEmpty()
                 if (points.isNotEmpty()) {
+                    // 转角圆滑（与车机三层线同源 RouteSmoothing）；join/cap 圆化
                     routePolyline = mapView.map.addPolyline(
-                        PolylineOptions().addAll(points).width(18f).color(ROUTE_COLOR)
+                        PolylineOptions()
+                            .addAll(RouteSmoothing.smoothPoints(points))
+                            .width(18f).color(ROUTE_COLOR)
+                            .lineJoinType(PolylineOptions.LineJoinType.LineJoinRound)
+                            .lineCapType(PolylineOptions.LineCapType.LineCapRound)
+                    )
+                    android.util.Log.d(
+                        "TbtOverlay", "polyline added pts=${points.size} map=${System.identityHashCode(mapView.map)}"
                     )
                 }
             }
@@ -636,7 +678,9 @@ private fun TurnCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            text = naviDistanceText(navi.stepRemainMeters),
+                            // 停止线口径（MANEUVER_LEAD_M）：引擎机动点 ≈ 路口中心，
+                            // 驾驶语义的转向在停止线——倒计时与用户空间预期一致
+                            text = naviDistanceText(navi.maneuverRemainMeters()),
                             style = MaterialTheme.typography.displaySmall,
                             color = ACCENT
                         )

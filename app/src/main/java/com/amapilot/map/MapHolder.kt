@@ -33,8 +33,11 @@ object MapHolder {
         map.setOnMapLoadedListener { mapReady.value = true }
     }
 
-    /** AndroidView factory 中调用：清空上一屏覆盖物与全局监听后返回实例。 */
+    /** AndroidView factory 中调用：清空上一屏覆盖物与全局监听后返回实例。
+     *  诊断日志：叠加层"先加后被清"竞态的判读器（与 TbtScreen/CruiseScreen 的
+     *  overlay added 日志比对时序）。 */
     fun reset(mapView: MapView): MapView {
+        android.util.Log.d("MapHolder", "reset -> clear overlays @${System.identityHashCode(mapView)}")
         (mapView.parent as? ViewGroup)?.removeView(mapView)
         // 车机 Presentation 的几何缩放（MapView scale 0.6）不复用到手机屏
         mapView.scaleX = 1f
