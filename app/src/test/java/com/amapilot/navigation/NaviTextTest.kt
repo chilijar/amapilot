@@ -52,4 +52,98 @@ class NaviTextTest {
         assertEquals("沿 建国路", NaviState(currentRoad = "建国路").alongLine())
         assertNull(NaviState(currentRoad = "").alongLine())
     }
+
+    /** 停止线口径（基础 MANEUVER_LEAD_M=15）：引擎机动点 ≈ 路口中心，转向语义在停止线。 */
+    @Test
+    fun maneuverRemainUsesStopLineReference() {
+        assertEquals(85, NaviState(stepRemainMeters = 100).maneuverRemainMeters())
+        assertEquals(0, NaviState(stepRemainMeters = 15).maneuverRemainMeters())
+        // 负值归 0（引擎口径 < 前移量 = 人车已在停止线）
+        assertEquals(0, NaviState(stepRemainMeters = 3).maneuverRemainMeters())
+        assertEquals(0, NaviState(stepRemainMeters = 0).maneuverRemainMeters())
+        // 提前量按路口自动调整时随之变化
+        assertEquals(40, NaviState(stepRemainMeters = 100, maneuverLeadM = 60).maneuverRemainMeters())
+    }
+
+    private val latM = 1.0 / 111_320.0
+    private val lngM = 1.0 / (111_320.0 * 0.857)
+
+    /** (北向米, 东向米) → 经纬点。 */
+    private fun ne(northM: Double, eastM: Double) =
+        com.amap.api.maps.model.LatLng(31.0 + northM * latM, 121.0 + eastM * lngM)
+
+    private fun lead(pts: List<com.amap.api.maps.model.LatLng>, maneuverIdx: Int): Int {
+        return maneuverLeadMeters(cumulativeMeters(pts), turnDegrees(pts), maneuverIdx)
+    }
+
+    /** 普通路口：转向就发生在机动点上 → 保持基础提前量。 */
+    @Test
+    fun leadStaysBaseWhenTurnIsAtManeuverPoint() {
+        // 北行 150m → 机动点(idx 3) 右转东行
+        val pts = listOf(ne(0.0, 0.0), ne(50.0, 0.0), ne(100.0, 0.0), ne(150.0, 0.0),
+            ne(150.0, 50.0), ne(150.0, 100.0))
+        assertEquals(MANEUVER_LEAD_M, lead(pts, 3))
+    }
+
+    /** 大路口形态（世纪大道实测）：机动点前 45m 处折 45°、其后顺直 → 提前量 = 基础 + 45。 */
+    @Test
+    fun leadGrowsWhenTurnStartsBeforeManeuverPoint() {
+        val d = 45.0
+        val dx = d * 0.7071
+        val pts = listOf(ne(0.0, 0.0), ne(100.0, 0.0), ne(150.0, 0.0),      // idx 2：折 45°
+            ne(150.0 + dx, dx),                                            // idx 3：机动点
+            ne(150.0 + 2 * dx, 2 * dx), ne(150.0 + 3 * dx, 3 * dx))
+        assertEquals(MANEUVER_LEAD_M + 45, lead(pts, 3))
+    }
+
+    /** 左转形态：转弯顶点在机动点前 30m → 提前量 = 基础 + 30。 */
+    @Test
+    fun leadGrowsForLeftTurnApexBeforeManeuverPoint() {
+        val pts = listOf(ne(0.0, 0.0), ne(100.0, 0.0), ne(130.0, 0.0),   // idx 2：左转 90°
+            ne(130.0, -30.0),                                            // idx 3：机动点
+            ne(130.0, -80.0))
+        assertEquals(MANEUVER_LEAD_M + 30, lead(pts, 3))
+    }
+
+    /** 折点离机动点太远（>60m，属于别的弯）或太近（<15m，曲线细节）→ 不提前。 */
+    @Test
+    fun leadIgnoresDistantOrTinyKinks() {
+        val dx = 150.0 * 0.7071
+        val far = listOf(ne(0.0, 0.0), ne(50.0, 0.0), ne(50.0 + dx, dx),
+            ne(50.0 + 2 * dx, 2 * dx))
+        assertEquals(MANEUVER_LEAD_M, lead(far, 3))
+        val tiny = listOf(ne(0.0, 0.0), ne(100.0, 0.0), ne(108.0, 0.0),
+            ne(108.0 + 8 * 0.7071, 8 * 0.7071), ne(108.0 + 58 * 0.7071, 58 * 0.7071))
+        assertEquals(MANEUVER_LEAD_M, lead(tiny, 3))
+    }
+
+    /** 机动点之前是缓弯/连续弯（折角 12°~30°）→ 不属于同一转弯段，不提前。 */
+    @Test
+    fun leadIgnoresGentleCurvesBeforeManeuverPoint() {
+        // idx 2 折 20°，再行 40m 到机动点
+        val a = Math.toRadians(20.0)
+        val pts = listOf(ne(0.0, 0.0), ne(100.0, 0.0),
+            ne(100.0 + 40 * Math.cos(a), 40 * Math.sin(a)), ne(140.0, 20.0), ne(180.0, 20.0))
+        assertEquals(MANEUVER_LEAD_M, lead(pts, 3))
+    }
+
+    /** 非法下标（越界/数组不一致）→ 基础提前量，不崩。 */
+    @Test
+    fun leadIsBaseForInvalidInput() {
+        val pts = listOf(ne(0.0, 0.0), ne(50.0, 0.0), ne(100.0, 0.0))
+        val cum = cumulativeMeters(pts)
+        val turn = turnDegrees(pts)
+        assertEquals(MANEUVER_LEAD_M, maneuverLeadMeters(cum, turn, -1))
+        assertEquals(MANEUVER_LEAD_M, maneuverLeadMeters(cum, turn, 3))
+        assertEquals(MANEUVER_LEAD_M, maneuverLeadMeters(cum, DoubleArray(1), 1))
+    }
+
+    /** 折角符号：罗盘方位增量，右转为正、左转为负。 */
+    @Test
+    fun turnDegreesSignMatchesTurnDirection() {
+        val right = listOf(ne(0.0, 0.0), ne(50.0, 0.0), ne(50.0, 50.0))
+        assertEquals(90.0, turnDegrees(right)[1], 0.5)
+        val left = listOf(ne(0.0, 0.0), ne(50.0, 0.0), ne(50.0, -50.0))
+        assertEquals(-90.0, turnDegrees(left)[1], 0.5)
+    }
 }

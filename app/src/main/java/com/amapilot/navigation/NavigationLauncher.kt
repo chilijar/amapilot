@@ -94,7 +94,10 @@ private class NaviUiCallback(private val context: Context) : INaviInfoCallback {
     private val naviInfoListener = object : com.amap.api.navi.SimpleNaviListener() {
         override fun onNaviInfoUpdate(info: NaviInfo) {
             turnRoad?.text = info.nextRoadName.orEmpty().ifBlank { info.currentRoadName }
-            turnDistance?.text = naviDistanceText(info.curStepRetainDistance)
+            // 停止线口径（MANEUVER_LEAD_M），与自研 TBT 方向卡一致
+            turnDistance?.text = naviDistanceText(
+                (info.curStepRetainDistance - MANEUVER_LEAD_M).coerceAtLeast(0)
+            )
             remainInfo?.text = buildString {
                 append(naviDistanceText(info.pathRetainDistance))
                 append("  ·  ")

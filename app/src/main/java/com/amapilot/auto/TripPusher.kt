@@ -24,6 +24,7 @@ import com.amapilot.navigation.carLanesOf
 import com.amapilot.navigation.carManeuverCue
 import com.amapilot.navigation.carManeuverType
 import com.amapilot.navigation.isSlightManeuver
+import com.amapilot.navigation.maneuverRemainMeters
 import com.amapilot.ui.components.renderLaneBarBitmap
 import java.util.TimeZone
 
@@ -221,7 +222,10 @@ internal object TripPusher {
         // 途中重算：官方约定不 end/start，改发加载态（加载态下不得挂 step）
         if (loading) return b.setLoading(true).build()
         if (s.currentRoad.isNotBlank()) b.setCurrentRoad(s.currentRoad)
-        buildStep(s, lanes, lanesImage)?.let { b.addStep(it, estimate(s.stepRemainMeters, s.stepRemainSeconds)) }
+        // 机动剩余 = 停止线口径（与方向卡/简洁播报一致，MANEUVER_LEAD_M）
+        buildStep(s, lanes, lanesImage)?.let {
+            b.addStep(it, estimate(s.maneuverRemainMeters(), s.stepRemainSeconds))
+        }
         if (destName.isNotBlank()) {
             b.addDestination(
                 Destination.Builder().setName(destName).build(),

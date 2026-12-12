@@ -52,8 +52,9 @@ data class NaviState(
     /** 停车态（[StandstillGate] 判定）：速度已归零，显示层冻结车位（fix 游走死区）；
      *  位置流保持原值，灰线/到达等消费方不受影响。 */
     val standstill: Boolean = false,
-    /** 停车态（[StandstillGate] 判定）：速度已归零，显示层冻结车位（fix 游走死区）；
-     *  位置流保持原值，灰线/到达等消费方不受影响。 */
+    /** 当前机动的停止线提前量（米）：按路口自动调整（[maneuverLeadMeters]），
+     *  常规路口 = [MANEUVER_LEAD_M]，大路口/左转加大。 */
+    val maneuverLeadM: Int = MANEUVER_LEAD_M,
     /** 区间测速态（null=非区间；仅语音消费——车速环视觉不分区间，见 [SpeedZone]）。 */
     val speedZone: SpeedZone? = null,
     val arrived: Boolean = false
@@ -247,6 +248,9 @@ object NaviSession {
     private val _routeLinkStarts = MutableStateFlow(IntArray(0))
     val routeLinkStarts: StateFlow<IntArray> = _routeLinkStarts
 
+    /** 各机动（按 step 下标）的停止线提前量（米），路线确定时按几何算出；见 [maneuverLeadMeters]。 */
+    private var stepLeads: IntArray = IntArray(0)
+
     /** 全部备选路线坐标（pathId → 路线点）：车机选路模式画灰线/命中用。 */
     private val _routePaths = MutableStateFlow<Map<Int, List<LatLng>>>(emptyMap())
     val routePaths: StateFlow<Map<Int, List<LatLng>>> = _routePaths
@@ -279,9 +283,49 @@ object NaviSession {
                 }
             }
         }.getOrDefault(IntArray(0))
+        // 各机动的停止线提前量（按路口几何自动调整，见 maneuverLeadMeters）：step 的
+        // endIndex = 引擎倒计时归零的机动点在 coordList 中的下标
+        stepLeads = runCatching {
+            val pts = _routePoints.value.orEmpty()
+            val cum = cumulativeMeters(pts)
+            val turn = turnDegrees(pts)
+            val steps = paths[id]?.steps
+            IntArray(steps?.size ?: 0) { i ->
+                maneuverLeadMeters(cum, turn, steps?.getOrNull(i)?.endIndex ?: -1)
+            }
+        }.getOrDefault(IntArray(0))
+        android.util.Log.d("NaviSession", "stepLeads=${stepLeads.toList()}")
         _routeTraffic.value = runCatching {
             paths[id]?.trafficStatuses.orEmpty()
         }.getOrDefault(emptyList())
+        // 诊断：机动点/红绿灯/link 结构（停止线位置判定；判读用 scripts 比对
+        // step 终点与红绿灯的沿线间距）
+        runCatching {
+            val p = paths[id] ?: return@runCatching
+            val lights = p.lightList.orEmpty()
+            android.util.Log.d(
+                "NaviSession",
+                "lights=${lights.size}: " + lights.joinToString(";") { "${it.latitude},${it.longitude}" }
+            )
+            val sb = StringBuilder()
+            var gi = 0
+            p.steps?.forEachIndexed { si, st ->
+                st.links?.forEach { lk ->
+                    sb.append("L$gi/s$si len=${lk.length} rc=${lk.roadClass} rt=${lk.roadType} ")
+                        .append("lt=${lk.linkType} li=${lk.trafficLights} n=${lk.coords?.size ?: 0}; ")
+                    gi++
+                }
+                val c = st.coords
+                val last = c?.lastOrNull()
+                sb.append("|STEP ").append(si).append(" icon=").append(st.iconType)
+                    .append(" len=").append(st.length).append(" n=").append(c?.size ?: 0)
+                    .append(" idx=").append(runCatching { st.startIndex }.getOrDefault(-1))
+                    .append("..").append(runCatching { st.endIndex }.getOrDefault(-1))
+                if (last != null) sb.append(" end=").append(last.latitude).append(",").append(last.longitude)
+                sb.append(' ')
+            }
+            android.util.Log.d("NaviSession", "links: $sb")
+        }
         // 真机调试：导出路线坐标供 adb 位置注入沿路线模拟行驶（到达/巡航回归）
         runCatching {
             val pts = _routePoints.value.orEmpty()
@@ -583,6 +627,7 @@ object NaviSession {
         _routePoints.value = null
         _routeTraffic.value = emptyList()
         _routeLinkStarts.value = IntArray(0)
+        stepLeads = IntArray(0)
         _routePaths.value = emptyMap()
         _routeOptions.value = emptyList()
         _selectedPathId.value = null
@@ -743,7 +788,9 @@ object NaviSession {
                         carKmh != null -> carKmh.toInt()
                         else -> info.currentSpeed
                     },
-                    standstill = stoppedNow
+                    standstill = stoppedNow,
+                    // 停止线提前量随当前机动（路口）切换
+                    maneuverLeadM = stepLeads.getOrElse(info.curStep) { MANEUVER_LEAD_M }
                 )
                 // 内部道路播报降噪（见 InternalRoadMute）：喂 link/路名信号；
                 // 出区事件 = 强制播报当前机动（"出小区后的第一个操作"）

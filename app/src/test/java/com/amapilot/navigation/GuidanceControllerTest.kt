@@ -34,8 +34,9 @@ class GuidanceControllerTest {
     @Test
     fun nextAnnouncementUsesDistanceFirstFormat() {
         GuidanceController.reset()
+        // 停止线口径（MANEUVER_LEAD_M=15）：800−15=785 → 50 米级取整 750
         assertEquals(
-            listOf("800米后左转，进入X路"),
+            listOf("750米后左转，进入X路"),
             GuidanceController.onState(state(), concise = true)
         )
     }
@@ -44,12 +45,12 @@ class GuidanceControllerTest {
     fun unnamedRoadOmitsRoadClause() {
         GuidanceController.reset()
         assertEquals(
-            listOf("800米后左转"),
+            listOf("750米后左转"),
             GuidanceController.onState(state(road = "无名道路"), concise = true)
         )
         GuidanceController.reset()
         assertEquals(
-            listOf("800米后左转"),
+            listOf("750米后左转"),
             GuidanceController.onState(state(road = ""), concise = true)
         )
     }
@@ -60,12 +61,31 @@ class GuidanceControllerTest {
         GuidanceController.onState(state(), concise = true)
         // 40s > 25s：静默
         assertEquals(emptyList<String>(), GuidanceController.onState(state(remain = 500, seconds = 40), true))
-        // 20s ≤ 25s：接近播报（每 step 一次），句式同 next
+        // 20s ≤ 25s：接近播报（每 step 一次），句式同 next（距离按停止线口径）
         assertEquals(
-            listOf("500米后左转，进入X路"),
+            listOf("450米后左转，进入X路"),
             GuidanceController.onState(state(remain = 500, seconds = 20), true)
         )
         assertEquals(emptyList<String>(), GuidanceController.onState(state(remain = 300, seconds = 12), true))
+    }
+
+    /** 秒数通道也按停止线口径提前：速度 36km/h 时提前量 = 15m ÷ 10m/s = 1.5s。 */
+    @Test
+    fun closeReminderSecondsShiftedByManeuverLead() {
+        GuidanceController.reset()
+        GuidanceController.onState(state(), concise = true) // 吸收 next 播报
+        // 无速度样本（leadS=0）：26s > 25s 静默
+        assertEquals(
+            emptyList<String>(),
+            GuidanceController.onState(state(remain = 500, seconds = 26), true)
+        )
+        // 速度 36km/h：提前量 1.5s → 26−1.5 = 24.5s ≤ 25s 触发
+        assertEquals(
+            listOf("450米后左转，进入X路"),
+            GuidanceController.onState(
+                state(remain = 500, seconds = 26).copy(speedKmh = 36), true
+            )
+        )
     }
 
     @Test
@@ -74,8 +94,23 @@ class GuidanceControllerTest {
         GuidanceController.onState(state(), concise = true)
         assertEquals(emptyList<String>(), GuidanceController.onState(state(remain = 500, seconds = 0), true))
         assertEquals(
-            listOf("300米后左转，进入X路"),
+            listOf("250米后左转，进入X路"),
             GuidanceController.onState(state(remain = 300, seconds = 0), true)
+        )
+    }
+
+    /** 停止线口径剩余 <30m（引擎口径 <45m）改「前方{动作}」——人车已在停止线附近。 */
+    @Test
+    fun nearManeuverUsesAheadPhrasing() {
+        GuidanceController.reset()
+        assertEquals(
+            listOf("前方右转，进入X路"),
+            GuidanceController.onState(state(remain = 40, seconds = 3, action = "右转"), true)
+        )
+        // 引擎口径 45m = 停止线口径 30m：边界外仍带距离
+        assertEquals(
+            listOf("30米后左转，进入X路"),
+            GuidanceController.onState(state(step = 1, remain = 45, seconds = 3), true)
         )
     }
 
@@ -95,17 +130,18 @@ class GuidanceControllerTest {
     fun denseManeuversGetSingleAnnouncementPerStep() {
         GuidanceController.reset()
         // 短 step：step 切换时已在接近区 → 只播 next 一条，不补接近提醒
+        // （距离停止线口径：100−15=85 → 80）
         assertEquals(
-            listOf("100米后右转，进入X路"),
+            listOf("80米后右转，进入X路"),
             GuidanceController.onState(state(remain = 100, seconds = 8, action = "右转"), true)
         )
         assertEquals(
             emptyList<String>(),
             GuidanceController.onState(state(remain = 80, seconds = 6, action = "右转"), true)
         )
-        // 连续密集机动：每个 step 各一条（下限，不可再省）
+        // 连续密集机动：每个 step 各一条（下限，不可再省）；60−15=45
         assertEquals(
-            listOf("60米后左转，进入Y路"),
+            listOf("40米后左转，进入Y路"),
             GuidanceController.onState(
                 state(step = 1, remain = 60, seconds = 5, action = "左转", road = "Y路"), true
             )

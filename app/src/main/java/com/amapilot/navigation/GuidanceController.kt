@@ -116,27 +116,37 @@ internal object GuidanceController {
         zoneAvgOver = false
     }
 
-    /** 动态接近判定：剩余秒数优先（速度自适应），秒数未知回退米数。 */
-    internal fun isClose(s: NaviState): Boolean =
-        if (s.stepRemainSeconds > 0) {
-            s.stepRemainSeconds <= CLOSE_SECONDS
+    /** 动态接近判定：剩余秒数优先（速度自适应），秒数未知回退米数；两者都按
+     *  停止线口径提前（提前量取 [NaviState.maneuverLeadM]——秒数按当前车速折算）。 */
+    internal fun isClose(s: NaviState): Boolean {
+        val leadS = if (s.speedKmh > 0) s.maneuverLeadM / (s.speedKmh / 3.6) else 0.0
+        return if (s.stepRemainSeconds > 0) {
+            s.stepRemainSeconds - leadS <= CLOSE_SECONDS
         } else {
-            s.stepRemainMeters in 1..CLOSE_FALLBACK_METERS
+            s.maneuverRemainMeters() in 1..CLOSE_FALLBACK_METERS
         }
+    }
 
-    /** "{距离}后{动作}[, 进入{路名}]"；无名道路/空路名省略子句。 */
+    /** "{距离}后{动作}[, 进入{路名}]"；无名道路/空路名省略子句；停止线口径剩余
+     *  <30m 改「前方{动作}」（人车已在停止线附近，"0米后右转"不上口）。 */
     internal fun guideText(s: NaviState): String = buildString {
-        append(fmtDist(s.stepRemainMeters)).append("后").append(s.actionText)
+        val remain = s.maneuverRemainMeters()
+        if (remain < 30) {
+            append("前方").append(s.actionText)
+        } else {
+            append(fmtDist(remain)).append("后").append(s.actionText)
+        }
         if (isNamedRoad(s.nextRoad)) append("，进入").append(s.nextRoad)
     }
 
     /** 出区强制播报句式（[InternalRoadMute] 出区事件驱动，简洁/详细模式都播）：
-     *  机动已近（<30m）改「前方{动作}」（"0米后右转"不上口），其余同 [guideText]。 */
+     *  机动已近（<30m，停止线口径）改「前方{动作}」，其余同 [guideText]。 */
     internal fun exitGuideText(s: NaviState): String = buildString {
-        if (s.stepRemainMeters < 30) {
+        val remain = s.maneuverRemainMeters()
+        if (remain < 30) {
             append("前方").append(s.actionText)
         } else {
-            append(fmtDist(s.stepRemainMeters)).append("后").append(s.actionText)
+            append(fmtDist(remain)).append("后").append(s.actionText)
         }
         if (isNamedRoad(s.nextRoad)) append("，进入").append(s.nextRoad)
     }

@@ -52,6 +52,7 @@ import com.amapilot.navigation.NaviSession
 import com.amapilot.navigation.NaviState
 import com.amapilot.navigation.alongLine
 import com.amapilot.navigation.maneuverLine
+import com.amapilot.navigation.maneuverRemainMeters
 import com.amapilot.navigation.naviDistanceText
 import com.amapilot.navigation.naviDurationText
 
@@ -512,7 +513,9 @@ private fun CarTurnCard(
                 Spacer(Modifier.width((10 * uiScale).dp))
                 Column {
                     Text(
-                        text = naviDistanceText(navi.stepRemainMeters),
+                        // 停止线口径（MANEUVER_LEAD_M）：引擎机动点 ≈ 路口中心，
+                        // 驾驶语义的转向在停止线——倒计时与用户空间预期一致
+                        text = naviDistanceText(navi.maneuverRemainMeters()),
                         color = CarAccent,
                         fontSize = (24 * uiScale).sp,
                         fontWeight = FontWeight.Bold
