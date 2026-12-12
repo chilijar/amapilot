@@ -29,9 +29,12 @@ app/src/main/java/com/amapilot/
 │   └── LocationManager.kt  # （stub）
 ├── navigation/
 │   ├── NaviSession.kt      # 导航数据层（StateFlow，手机+车机共用；路线/路况/车道/已走边界）
-│   ├── NaviText.kt         # 方向卡共用文案 + naviRoundMeters 距离梯级（显示/播报单一来源）
+│   ├── NaviText.kt         # 方向卡共用文案 + 距离梯级 + 停止线口径（基础提前量 + 按路口几何自动调整，显示/播报单一来源）
 │   ├── TbtScreen.kt        # 自研 TBT 屏（转向卡/上拉面板/车速环）
 │   ├── RoutePlanner.kt     # 多路线驾车规划
+│   ├── RouteSmoothing.kt   # 路线转角圆滑（二次贝塞尔，全部转角统一小弧 CUT_METERS；绘制消费层换算）
+│   ├── StandstillGate.kt   # 停车态判定（车表轮速优先、EMA+锚点逃逸兜底；速度归零+冻结死区）
+│   ├── UserCamera.kt       # 用户相机闲置窗口 USER_CAM_IDLE_MS（拖动/缩放后 30s 自动恢复跟随，手机/车机同源）
 │   ├── AutoZoom.kt         # 速度自适应缩放曲线+高速下探+机动时间窗口+车锚点渐变（手机/车机单一来源）
 │   ├── GuidanceController.kt # 机动/语音播报调度（区内转向节流）
 │   ├── InternalRoadMute.kt   # 内部道路播报降噪（重算首播后静音/转向节流/出区强制播报）
@@ -61,6 +64,7 @@ app/src/main/java/com/amapilot/
 │   ├── CarMapUi.kt         # Compose 叠加层（转向卡/路程卡/按钮行/车道/右轨）
 │   ├── CarUiGeometry.kt    # 全部几何常量（绘制与命中测试单一来源）
 │   ├── RouteFollowGeom.kt  # 沿路线折线外推几何
+│   ├── OverviewGeometry.kt # 全览取景点集 = 剩余路线（车位弧长 → 终点；纯函数）
 │   ├── PassedRouteRatchet.kt # 已走边界棘轮
 │   ├── CarRouteStarter.kt  # 车机端发起导航（先算路再 start）
 │   ├── CarRouteSelectScreen.kt # 选路 pushed 屏
@@ -224,6 +228,23 @@ app/src/main/java/com/amapilot/
   有歧义，会吸到对向段）;垂距 >60m = 偏离，退回引擎 traveled-based
   （`grayTraveledBoundary`，首帧锁存基准）。**引擎 t=0 `routeRemainMeters` 比几何弧长
   系统性短 ~300m，勿直接当弧长**（灰线开局超前箭头）。统一棘轮（只进不退+速度帽）。
+- **路线转角圆滑 = `RouteSmoothing`（2026-12 真车反馈：转向处折线生硬；定稿 = 全部
+  转角统一一个小弧，到路口即一折）**：引擎路线在路口通常只有 1 个顶点，
+  `LineJoinRound` 只圆描边外角、几何仍是两段直线硬折角 → 顶点两侧各回退统一的
+  `CUT_METERS`（4m，受相邻段半长约束），用顶点作控制点的二次贝塞尔替换（G1 连续；
+  横向偏离原顶点 = 0.5·切角·sin(θ/2)，直角 ≈ 1.4m）。线紧贴引擎给的车道级路线，
+  不在路口里甩到道路标识/车道线上。**曾试过「切角按转角自适应」
+  （缓弯 40m 长弧 / 直角 15m / 掉头 8m）——模拟器截图（世纪大道→商城路 45° 单点
+  折角变成长弧）给用户确认后被否决：「不太对，不如统一小一点的弧度，直接一折
+  结束」。统一 8m 版的放大截图用户仍觉偏大（「还能小一点，最好不遮挡道路标识/
+  车道线」）→ 收到 4m。勿再按转角加大切角**；嫌大嫌小只调 `CUT_METERS` 一个常量。**只在绘制
+  消费层换算**：车机蓝主线/路况彩线/灰线三层、手机 TBT、仪表屏、浏览预览统一走
+  `smooth/smoothPoints`；`NaviSession.routePoints` 保持引擎原值——车道条
+  `step−link` 差值判定、`RouteFollowGeom` 外推、选路屏命中测试不受污染。路况彩线经
+  `Result.segOrig` 把平滑线段映射回**原始线段**定位 link（引擎 starts 是原始坐标
+  索引；色带边界仅在转角内 ≤ 一两个采样点漂移）；灰线投影/弧长表建在平滑点集
+  上——三层同几何保持「转角处灰线精确覆盖蓝线」。选路屏备选线（altLines）刻意
+  **不**圆滑：命中测试几何与绘制必须一致。
 - **覆盖物 zIndex**：polyline 带显式 z（车机路线/路况/灰线 10~12）时默认 marker 会被压到
   线下——箭头必须显式 999、终点 pin 30、途经点 31。
 - **设置卡 SHA1 取 `signingCertificateHistory` 首项**：`apkContentsSigners` 首项在 Play
@@ -275,6 +296,21 @@ app/src/main/java/com/amapilot/
   有会话状态：车机 presentation / 仪表屏 / 手机 TbtScreen 各持独立实例。手机
   锚点仍是固定纬偏（TBT_OFFSET_LAT）未档位化，真车反馈再议。调试：
   `amapilot_follow_anim_ms` / `amapilot_car_tilt`（10s 缓存）。
+- **全览取景 = 剩余路线（2026-12 真车反馈）**：行驶一段后展开全览应看「当前位置→
+  目的地」而非「起点→目的地」。`overviewRemaining`（`auto/OverviewGeometry.kt`，纯
+  函数）按已走灰线棘轮的弧长边界把展示层路线截成「车位所在段前一顶点 → 终点」
+  （车位入框）；无投影/尚无进展回退全程。全览态行驶中剩余里程降到上次取景的一半
+  且用户未在全览里拖图时自动重取景（`maybeRefitOverview`，半程一跳、3s 节流）。
+  独立文件是因为 `CarMapDisplayKt` 文件级初始化触碰 Android 类，纯 JVM 单测加载不了。
+- **用户相机持久化（`USER_CAM_IDLE_MS=30s`，手机/车机单一来源；2026-12 真车反馈：
+  导航中拖动/缩放后被自动拽回）**：拖动或缩放后视角保持，直到——点回中钮，或连续
+  闲置满 30s 自动恢复跟随（每次手势续期；显式全览/选路/步骤预览不参与超时）。车机
+  两处根因：①拖动后 `follow=false`，宿主顶栏隐/显触发 `onVisibleAreaChanged` →
+  `onSurfaceResized()` 旧逻辑无条件 `showOverview()` = 跳到整条路线取景（观感
+  「被拖走」）——现在仅显式全览态才重取景，拖偏态保持用户相机；②手动缩放保持期
+  原 15s → 同 30s。闲置判定在 ticker 的 `moveCamera` 里（`resumeFollowIfIdle`）。
+  手机 TBT/巡航原本就是「拖动后保持到点回中」，补了同窗口的闲置自动恢复。巡航
+  （车机）走同一 presentation，同病同治。
 - **AA 闪断重连 = 相机吸附到「活位置」**（`onSurfaceReattached`，用户真车症状
   「回到断开前位置再跳到当前」的修复）：断开期间 `mapView.onPause` 冻结引擎相机在断开
   瞬间；重连若直接刷冻结位（软闪断 = 闪一帧旧位；**硬闪断** = 宿主销毁 CarAppService →
@@ -288,6 +324,38 @@ app/src/main/java/com/amapilot/
   病灶。DHU 验证：断连期 `adb emu geo fix` 移位（模拟器无人监听时 lastKnown 不更新=
   测试局限，真机不受影响；需 MainActivity 在前台监听 GPS 才能模拟新鲜 lastKnown）→
   重连首拍日志 `reattach snap to live fix (<GCJ>)` 即修复生效。
+- **停车态判定 = `StandstillGate`（2026-12 真车反馈：停车时车速环冒 2/5km/h 极低速
+  + 车位小范围抖动）**：根因 = 静止时引擎/GPS 速度噪声 2~5km/h（多普勒/地图匹配）
+  + GPS fix 游走 ±3~15m，外推与残差吸收都追噪声跑。速度证据优先级 = **车表轮速
+  （`CarSensorRelay.speedMps` 活跃时 authoritative：停车恒 0 无噪声，紧迟滞 <3 持续
+  2s 进 / ≥4 退，跳过锚点逃逸——静止 GPS 游走会误触；锚点逐帧刷新防通道切换陈旧）
+  → 引擎/GPS 速度（EMA 迟滞 + 锚点逃逸兜底：很多车 Speed 通道 UNIMPLEMENTED、
+  DHU 实测不推数据，纯手机导航无车源）**。引擎/GPS 路径参数：非对称 EMA（升 0.7/
+  降 0.4，起步 ~2 拍退出不拖显示）、进入线 **5**（实测噪声上限——持续 ≥5 的蠕行
+  EMA 收敛到速度值，永不进停车态；6km/h 蠕行经锚点逃逸 15m 退出后不重进）、确认
+  2s。**导航态 speedKmh 由此对齐巡航态仲裁**：停车归零 > 车表（m/s×3.6 夹 ≥0）>
+  引擎兜底（手机屏导航时 relay 未运行恒走引擎路径，行为不变）。显示位冻结死区 12m
+  （车机 ticker `DR_STANDSTILL_BAND_M` + 手机 TBT 同语义）：停车态 fix 游走 ≤12m
+  不驱动显示位/箭头，超出 = 真位移恢复吸收。判定只改**显示语义**（`state.standstill`
+  + speedKmh 归零），位置流保持原值——灰线/到达/LocFix 不受污染。诊断：车机
+  follow 日志带 `stop` 标记。
+- **机动参照点 = 停止线（`NaviText.MANEUVER_LEAD_M=15` 基础值 + 按路口自动调整，
+  2026-12 用户定稿）**：引擎机动点 ≈ 路口**中心**，驾驶空间语义的转向在**停止线**
+  （进口道边缘、人行横道前）——「距机动」统一按停止线口径提前，方向卡倒计时
+  （手机 TBT/车机/仪表盘 Trip `estimate`）/简洁播报触发与句式全走
+  `NaviState.maneuverRemainMeters()`；秒数通道按当前车速折算提前量；剩余 <30m
+  播「前方{动作}」（"0米后右转"不上口）。**state 保持引擎原值**——车道条
+  `step−link` 差值判定、AutoZoom 机动拉近窗口不动；详细模式引擎播报时序 SDK 不
+  开放播报距离配置、保持原样（该模式仅方向卡距离走停止线口径）。
+  **自动调整（`maneuverLeadMeters`）**：引擎**不提供停止线**——实测红绿灯坐标
+  （`AMapNaviPath.lightList`）与机动点完全重合、道路等级区分不出大路口（世纪大道
+  与淮海中路同为 rc=7），唯一可用的是路线几何：普通路口的转向就发生在机动点上，
+  大路口的路线在到达机动点之前就开始转弯（世纪大道→商城路：机动点前 45m 折 45°）。
+  规则：从机动点（step 的 `endIndex`，勿用 `coords.last`/去重坐标——下标会错位）
+  向前找最近 ≥30° 的折点，要求其后到机动点基本顺直（折角 ≤12°）；间距 15~60m 内
+  时提前量 = 15 + 间距，否则 15。实测：世纪大道路口 60m、人民广场出弯 36m、一处
+  高架匝道分流 74m，其余路口 15m。**属于几何近似**，模拟器地图不渲染停止线/车道
+  标线，无法对齐真实停止线——真车反馈再校准阈值；`stepLeads` 日志列出各机动提前量。
 - **v11 行为差异（全部必守）**：①引擎 GPS 不随 startNavi 隐式启动 → 导航/巡航都必须显式
   `startGPS()`，`stop()` 对称 `stopGPS()`；②搜索+定位模块隐私静态独立于 maps，须
   分别 `updatePrivacy*`（`AmapPrivacy.assert`）；③带 location+距离排序的关键字搜索退化
@@ -433,6 +501,17 @@ app/src/main/java/com/amapilot/
 11. **模拟器 EMULATOR 无法到达**：终点前最后机动停滞循环，`onArriveDestination` 永不
     触发（卡 25~30m）。到达/巡航回归走真机实跑，或 `amapilot_force_gps_navi 1` +
     `adb emu geo fix` 沿路线注入（勿瞬移，300m/10s 跳变滤波；重锚 ≤250m 逐跳桥接）。
+    2026-12-12 复现补充：引擎会播报「本次导航结束」并回调 `onEndEmulatorNavi`，但
+    会话不收尾（`isActive` 残留 true、车机灰线/行程卡继续按旧状态跑）——同一根因。
+12. **手机 TBT 低速时车与近处路线出屏**：AutoZoom 低速档 zoom 到 19.1，而车锚点仍是
+    固定纬偏（`TBT_OFFSET_LAT`，未档位化）→ 车位和附近的路线被推到屏幕下方之外，
+    画面里只剩前方百米（2026-12 模拟器实测，曾误判为「叠加层没渲染」——
+    `TbtOverlay`/`MapHolder.reset` 日志可证叠加层已正确加入）。车机用 `aheadPx` 分数
+    锚点无此问题；手机端待真车反馈再议。
+13. **模拟器 GPS 模式引擎位置流冻结**：`amapilot_force_gps_navi=1` 时 `onLocationChange`
+    只回到起点、随后停发（`startGPS ready=false`），`emu-drive-route.py` 的注入只到
+    系统 GPS 层（`LocFix mapLayer` 正常移动）。原因未定位；需要可控车速/停车的回归
+    改用 EMULATOR 模式 + 下面的速度/暂停旋钮。
 
 ## 构建与调试环境
 
@@ -683,6 +762,14 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
 ### 排查工具链
 
 - 线路抓包：python TCP 代理夹在 adb forward 与 DHU 之间（5277→5278）hex 落盘。
+- **模拟导航速度/暂停旋钮**（仅 EMULATOR 模式，导航中每秒轮询、改值即时生效）：
+  `adb shell settings put global amapilot_emu_speed <km/h>`（删除设置 = 恢复默认 60）
+  与 `amapilot_emu_pause 1|0`（`pauseNavi/resumeNavi` 真正停车；注意
+  `setEmulatorNaviSpeed(0)` 引擎下限仍 ~9km/h）。**路口转角观察流程**：低速逼近 →
+  距机动 ~30m 暂停 → 手机 TBT 切正北（右下 FAB，坐标用 uiautomator 取，随卡片高度
+  变化）→ 双指放大（模拟器主屏触摸设备 `/dev/input/event2`，协议 B，事件须带
+  PRESSURE/TOUCH_MAJOR 否则不生效）→ 截图做逐行中心线追踪。低速跟随态 zoom 19 会把
+  车甩出屏（已知问题 12），俯视才拍得到转角。
 - DHU gdb：二进制带完整符号。`catch syscall exit_group` + `SdlApp::galError`/`SDL_PushEvent`
   断点定位退出路径。
 - ANR 区分：宿主 `CarApp.H.Tem` 报 `ANR_API: BIND` = app 冷启动没赶上 5s 时限（先启动
