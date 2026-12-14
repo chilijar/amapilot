@@ -9,7 +9,10 @@ import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.SearchTemplate
 import androidx.car.app.model.Template
+import com.amap.api.maps.model.LatLng
 import com.amapilot.map.PoiSearcher
+import com.amapilot.map.currentPlaceOrigin
+import com.amapilot.map.placeDistanceSubtitle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -136,20 +139,20 @@ class CarSearchScreen(carContext: CarContext) : Screen(carContext) {
             }
             .build()
 
-    private fun placeRow(r: com.amapilot.data.HistoryStore.Rec): Row =
+    private fun placeRow(r: com.amapilot.data.HistoryStore.Rec, origin: LatLng?): Row =
         Row.Builder()
             .setTitle(r.name)
-            .addText(r.address.ifBlank { " " })
+            .addText(placeDistanceSubtitle(origin, r.lat, r.lng, r.address).ifBlank { " " })
             .setBrowsable(true)
             .setOnClickListener {
                 selectPlace(SearchPanelRow(r.name, r.address, r.lat, r.lng, r.id))
             }
             .build()
 
-    private fun resultRow(r: SearchPanelRow): Row =
+    private fun resultRow(r: SearchPanelRow, origin: LatLng?): Row =
         Row.Builder()
             .setTitle(r.title)
-            .addText(r.subtitle.ifBlank { " " })
+            .addText(placeDistanceSubtitle(origin, r.lat, r.lng, r.subtitle).ifBlank { " " })
             .setBrowsable(true)
             .setOnClickListener { selectPlace(r) }
             .build()
@@ -161,6 +164,7 @@ class CarSearchScreen(carContext: CarContext) : Screen(carContext) {
 
     private fun buildTemplate(): Template {
         val list = ItemList.Builder()
+        val origin = currentPlaceOrigin(carContext)
         if (showingResults) {
             if (com.amapilot.navigation.NaviSession.isActive) {
                 list.addItem(waypointToggleRow())
@@ -168,13 +172,13 @@ class CarSearchScreen(carContext: CarContext) : Screen(carContext) {
             if (rows.isEmpty() && !loading) {
                 list.setNoItemsMessage("无结果，换个词试试")
             }
-            rows.take(MAX_ROWS).forEach { r -> list.addItem(resultRow(r)) }
+            rows.take(MAX_ROWS).forEach { r -> list.addItem(resultRow(r, origin)) }
         } else {
             val hist = com.amapilot.data.HistoryStore(carContext).load()
             if (hist.isEmpty()) {
                 list.setNoItemsMessage("搜索目的地或从下方入口选择")
             }
-            hist.take(MAX_ROWS).forEach { r -> list.addItem(placeRow(r)) }
+            hist.take(MAX_ROWS).forEach { r -> list.addItem(placeRow(r, origin)) }
             list.addItem(
                 Row.Builder()
                     .setTitle("我的地点")
@@ -219,13 +223,14 @@ class CarPlacesScreen(carContext: CarContext) : Screen(carContext) {
 
     private fun build(): Template {
         val list = ItemList.Builder()
+        val origin = currentPlaceOrigin(carContext)
         var count = 0
         fun row(f: com.amapilot.data.FavoritePlace, label: String) {
             count++
             list.addItem(
                 Row.Builder()
                     .setTitle(label)
-                    .addText(f.address.ifBlank { f.name })
+                    .addText(placeDistanceSubtitle(origin, f.lat, f.lng, f.address.ifBlank { f.name }))
                     .setBrowsable(true)
                     .setOnClickListener {
                         com.amapilot.data.HistoryStore(carContext).addPlace(
@@ -296,11 +301,12 @@ class CarNearbyScreen(carContext: CarContext) : Screen(carContext) {
             }
         } else {
             if (rows.isEmpty() && !loading) list.setNoItemsMessage("附近无结果")
+            val origin = currentPlaceOrigin(carContext)
             rows.take(MAX_ROWS).forEach { r ->
                 list.addItem(
                     Row.Builder()
                         .setTitle(r.title)
-                        .addText(r.subtitle.ifBlank { " " })
+                        .addText(placeDistanceSubtitle(origin, r.lat, r.lng, r.subtitle).ifBlank { " " })
                         .setBrowsable(true)
                         .setOnClickListener {
                             com.amapilot.data.HistoryStore(carContext).addPlace(

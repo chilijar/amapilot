@@ -18,7 +18,8 @@ data class PlannedRoute(
     val durationSeconds: Int,
     /** SDK 路线差异标签（如"时间最短、红绿灯少"）。 */
     val labels: String = "",
-    val trafficLights: Int = 0
+    val trafficLights: Int = 0,
+    val tollYuan: Int? = null
 )
 
 /** 路线规划失败（高德错误码）。 */
@@ -64,7 +65,8 @@ class RoutePlanner(context: Context) {
                             lengthMeters = path.allLength,
                             durationSeconds = path.allTime,
                             labels = path.labels.orEmpty(),
-                            trafficLights = path.trafficLightCount
+                            trafficLights = path.trafficLightCount,
+                            tollYuan = path.tollCost.takeIf { it >= 0 }
                         )
                     }
                 if (routes.isNotEmpty()) {

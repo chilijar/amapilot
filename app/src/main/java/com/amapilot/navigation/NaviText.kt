@@ -133,6 +133,16 @@ fun naviDistanceText(meters: Int): String {
     }
 }
 
+/** 选路和地点列表用的紧凑距离，如「550米」或「18公里」。 */
+internal fun compactDistanceText(meters: Int): String = naviDistanceText(meters).replace(" ", "")
+
+/** 高德驾车路线预估过路费，单位为元。 */
+internal fun routeTollText(tollYuan: Int?): String = when (tollYuan) {
+    null -> "过路费未知"
+    0 -> ""
+    else -> "${tollYuan}元"
+}
+
 /** 时长文本：`x 小时 x 分` / `x 分钟` / `1 分钟内`（<60s，原车机 `<1 min` 语义）。 */
 fun naviDurationText(seconds: Int): String {
     val minutes = seconds / 60

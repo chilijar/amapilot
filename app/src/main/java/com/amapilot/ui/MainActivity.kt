@@ -35,8 +35,7 @@ import com.amapilot.map.SearchedPoi
 import com.amapilot.map.SearchScreen
 import com.amapilot.data.HistoryStore
 import com.amapilot.map.SearchViewModel
-import com.amapilot.navigation.CruiseScreen
-import com.amapilot.navigation.TbtScreen
+import com.amapilot.navigation.PhoneDrivingScreen
 import com.amapilot.settings.Prefs
 import com.amapilot.settings.SettingsScreen
 import com.amapilot.ui.components.PrivacyPolicyDialog
@@ -281,12 +280,23 @@ class MainActivity : ComponentActivity() {
                     mutableStateOf<List<com.amapilot.navigation.NaviWaypoint>>(emptyList())
                 }
                 var cruising by remember { mutableStateOf(false) }
+                var planFromCruise by remember { mutableStateOf(false) }
+                fun exitDriving() {
+                    if (navigating) {
+                        if (planFromCruise) cruising = true
+                        navigating = false
+                        planFromCruise = false
+                    } else {
+                        cruising = false
+                        // 手动退出：停车前不再自动重入巡航
+                        com.amapilot.map.AutoCruiseGuard.armed = false
+                    }
+                }
                 // 巡航屏跟随会话态：会话升沿自动进巡航屏，手动退出不触发
                 val cruiseActive by
                     com.amapilot.navigation.CruiseSession.activeFlow.collectAsState()
                 androidx.compose.runtime.LaunchedEffect(cruiseActive) {
-                    if (cruiseActive && !navigating) cruising = true
-                    if (!cruiseActive) cruising = false
+                    cruising = cruiseActive
                 }
                 // 外部发起导航（分享三选/车机侧）同步手机 UI 进 TBT；会话结束同步骤退
                 val naviActive by
@@ -298,7 +308,10 @@ class MainActivity : ComponentActivity() {
                         navigateWaypoints = com.amapilot.navigation.NaviSession.waypoints.value
                         navigating = true
                     }
-                    if (!naviActive) navigating = false
+                    if (!naviActive && !planFromCruise) {
+                        if (com.amapilot.navigation.CruiseSession.isActive) cruising = true
+                        navigating = false
+                    }
                 }
                 var showSettings by remember { mutableStateOf(false) }
                 // key 启动鉴权探针：错 key/配额超限显式告知（否则底图静默空白）
@@ -426,12 +439,7 @@ class MainActivity : ComponentActivity() {
                             exploreKeyword = null
                         }
                         showSettings -> showSettings = false
-                        navigating -> navigating = false
-                        cruising -> {
-                            cruising = false
-                            // 手动退出：停车前不再自动重入巡航
-                            com.amapilot.map.AutoCruiseGuard.armed = false
-                        }
+                        navigating || cruising -> exitDriving()
                         focusPoint != null -> {
                             if (searchResultOpen) {
                                 // 搜索选点的卡：返回回搜索列表换选（草稿与结果保留）
@@ -510,37 +518,32 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.foundation.layout.Box(
                         modifier = androidx.compose.ui.Modifier.fillMaxSize()
                     ) {
-                        // 基础层：地图/巡航/导航互斥直切（共享 MapView 不可重叠），
-                        // 过渡感由 chrome 入场与相机动画承担
+                        // 巡航与导航共用这一处驾驶地图；搜索在其上方展示。
                         when {
-                            cruising -> CruiseScreen(
-                                emulator = com.amapilot.auto.CarRouteStarter.naviEmulatorMode(appContext),
-                                isNight = isNight,
-                                onSearchClick = {
-                                    exploreCenter = null
-                                    exploreKeyword = null
-                                    snapshotSearchAnchor()
-                                    showSearch = true
-                                },
-                                onExit = {
-                                    cruising = false
-                                    // 手动退出：停车前不再自动重入巡航
-                                    com.amapilot.map.AutoCruiseGuard.armed = false
-                                }
-                            )
-                            navigating -> TbtScreen(
+                            navigating || cruising -> PhoneDrivingScreen(
+                                navigating = navigating,
                                 emulator = com.amapilot.auto.CarRouteStarter.naviEmulatorMode(appContext),
                                 destination = navigateDest,
                                 destinationName = navigateDestName,
                                 initialPathId = navigatePathId,
                                 waypoints = navigateWaypoints,
+                                planFromCruise = planFromCruise,
                                 isNight = isNight,
-                                onExit = { navigating = false },
-                                onArrived = {
-                                    navigating = false
-                                    // 到达=行程完成：清空路线（手动中途退出保留停靠点）
-                                    routeStops = emptyList()
-                                }
+                                onExit = ::exitDriving,
+                                onArrived = { routeStops = emptyList() },
+                                onPlanFinished = { started ->
+                                    if (!started) {
+                                        cruising = true
+                                        navigating = false
+                                    }
+                                    planFromCruise = false
+                                },
+                                onCruiseSearch = {
+                                    exploreCenter = null
+                                    exploreKeyword = null
+                                    snapshotSearchAnchor()
+                                    showSearch = true
+                                },
                             )
                             else -> {
                                 LaunchedEffect(Unit) {
@@ -662,7 +665,13 @@ class MainActivity : ComponentActivity() {
                                     centerProvider = { exploreCenter }
                                 )
                             }
+                            val cruiseLocation by com.amapilot.navigation.CruiseSession.location.collectAsState()
+                            val naviLocation by com.amapilot.navigation.NaviSession.location.collectAsState()
+                            val distanceOrigin = remember(myLocation, cruiseLocation, naviLocation) {
+                                com.amapilot.map.currentPlaceOrigin(appContext, myLocation)
+                            }
                             SearchScreen(
+                                distanceOrigin = distanceOrigin,
                                 onBack = {
                                     showSearch = false
                                     pickingKind = null
@@ -694,7 +703,9 @@ class MainActivity : ComponentActivity() {
                                                 // 巡航中选定目的地：直接转入导航
                                                 navigateDest = com.amap.api.maps.model.LatLng(poi.lat, poi.lng)
                                                 navigateDestName = poi.name
-                                                cruising = false
+                                                navigatePathId = null
+                                                navigateWaypoints = emptyList()
+                                                planFromCruise = true
                                                 navigating = true
                                             } else {
                                                 // 搜索选点 → 地点卡（先看地点再导航），

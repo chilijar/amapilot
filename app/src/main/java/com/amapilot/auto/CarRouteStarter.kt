@@ -61,7 +61,8 @@ object CarRouteStarter {
                         pathId = r.pathId,
                         label = "路线${i + 1}",
                         timeText = "${kotlin.math.round(r.durationSeconds / 60.0)} 分钟",
-                        distText = formatDist(r.lengthMeters),
+                        distText = com.amapilot.navigation.compactDistanceText(r.lengthMeters),
+                        tollText = com.amapilot.navigation.routeTollText(r.tollYuan),
                         lightsText = "红绿灯 ${r.trafficLights}",
                         deltaText = if (i == 0) "推荐" else "",
                         current = i == 0,
@@ -109,9 +110,6 @@ object CarRouteStarter {
             destinationName = name.orEmpty()
         )
     }
-
-    private fun formatDist(m: Int): String =
-        if (m >= 1000) String.format("%.1f 公里", m / 1000.0) else "$m 米"
 
     /** 当前位置：巡航/导航会话位置优先，退回车机 GPS（AA 车顶天线，会话未起时
      *  也可能已有 fix），再退回系统 GPS 最近定位，最后系统融合最近定位（室内无

@@ -2041,7 +2041,16 @@ private fun RouteCard(route: PlannedRoute, selected: Boolean, onSelect: () -> Un
             )
             Text(
                 text = buildString {
-                    append(formatLength(route.lengthMeters))
+                    append(com.amapilot.navigation.compactDistanceText(route.lengthMeters))
+                    val toll = com.amapilot.navigation.routeTollText(route.tollYuan)
+                    if (toll.isNotEmpty()) append(" · $toll")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = buildString {
+                    append("红绿灯 ${route.trafficLights} 个")
                     parseLabels(route.labels).takeIf { it.isNotBlank() }?.let {
                         append(" · ")
                         append(it)
@@ -2049,12 +2058,6 @@ private fun RouteCard(route: PlannedRoute, selected: Boolean, onSelect: () -> Un
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = "红绿灯 ${route.trafficLights} 个",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
             )
         }
     }
@@ -2066,11 +2069,6 @@ private fun formatDuration(seconds: Int): String {
         minutes >= 60 -> "${minutes / 60} 小时 ${minutes % 60} 分钟"
         else -> "$minutes 分钟"
     }
-}
-
-private fun formatLength(meters: Int): String {
-    val km = meters / 1000.0
-    return if (km >= 10) "${km.toInt()} 公里" else String.format("%.1f 公里", km)
 }
 
 /** 解析 SDK 路线标签：JSON 数组取 text 字段，非 JSON 原样返回。 */

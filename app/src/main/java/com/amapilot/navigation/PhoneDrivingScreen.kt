@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -67,9 +68,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.MapView
+import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.MyLocationStyle
 import com.amap.api.maps.model.PolylineOptions
+import com.amapilot.map.MapHolder
 import com.amapilot.map.PhoneMapCamera
 import com.amapilot.ui.components.NavigationLaneVisibility
 import com.amapilot.ui.components.NavigationManeuverIcon
@@ -78,63 +81,101 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * 自研 TBT 导航屏：地图引擎（3D 车头朝上）+ 圆角卡片 UI。
- * 顶部转向卡 + 底部信息栏（剩余距离·时间·红绿灯 + 退出），数据来自 [NaviSession]。
+ * 手机巡航与 TBT 共用的驾驶地图。切换模式只替换定位源、路线图层和界面叠加层。
  *
  * @param emulator 模拟器用模拟导航
  * @param destination 终点坐标（途经点/策略重算用）
  * @param initialPathId 地图页选中的路线 ID（导航开始前选中）
  * @param waypoints 途经点（策略重算沿用）
  * @param destinationName 终点展示名（车机仪表盘/HUD 行程用；空=未知）
- * @param onExit 手动退出（调用方保留路线会话）
- * @param onArrived 到达终点自动退出（调用方清空路线会话）
+ * @param planFromCruise 从巡航选定目的地后，在同一张地图上等待路线计算
+ * @param onExit 手动退出当前模式
+ * @param onArrived 通知调用方清空已完成路线；到达后的巡航移交由 [NaviSession] 调度
  */
 @Composable
-fun TbtScreen(
+fun PhoneDrivingScreen(
+    navigating: Boolean,
     emulator: Boolean,
     destination: LatLng? = null,
     initialPathId: Int? = null,
     waypoints: List<NaviWaypoint> = emptyList(),
     destinationName: String = "",
+    planFromCruise: Boolean,
     isNight: Boolean = false,
     onExit: () -> Unit,
-    onArrived: () -> Unit = {}
+    onArrived: () -> Unit,
+    onCruiseSearch: () -> Unit,
+    onPlanFinished: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val navi by NaviSession.state.collectAsState()
     val lanes by NaviSession.lanes.collectAsState()
-    val mapView = remember { com.amapilot.map.MapHolder.acquire(context) }
-    var panelExpanded by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val mapView = remember { MapHolder.acquire(context) }
+    // 算路前保留巡航最后一拍；离开巡航会清空会话位置。
+    val lastCruisePosition = remember(planFromCruise) {
+        if (planFromCruise) CruiseSession.location.value?.coord?.let { LatLng(it.latitude, it.longitude) }
+        else null
+    }
+    val showingNavigation = navigating && !planFromCruise
+    val showingNavigationNow by rememberUpdatedState(showingNavigation)
+    val locationSource = remember(mapView) { drivingLocationSource { showingNavigationNow } }
+    var panelExpanded by remember(navigating) { androidx.compose.runtime.mutableStateOf(false) }
     var chromeShown by remember { androidx.compose.runtime.mutableStateOf(false) }
     LaunchedEffect(Unit) { chromeShown = true }
 
-    DisposableEffect(Unit) {
-        // 续导接手：导航已在进行（车机断开回手）时不重启（重启=重算+进度归零）
-        if (!NaviSession.isActive) {
+    DisposableEffect(navigating) {
+        if (navigating && !planFromCruise && !NaviSession.isActive) {
+            if (CruiseSession.isActive) CruiseSession.stop()
             NaviSession.start(context, emulator, destination, initialPathId, waypoints, destinationName)
+        } else if (!navigating && !CruiseSession.isActive && !NaviSession.isActive) {
+            CruiseSession.start(context, emulator)
         }
         onDispose {
-            // 移交车机：车机接管时仅让出显示，导航继续（同进程共享 NaviSession）。
-            // 守卫必须同时看会话级 carConnected 与 Surface 级 carSessionActive
-            // （Surface/VD 晚数秒才创建，只查后者会误停导航）
+            // 移交车机时仅让出显示；没有 Surface 也可能已接管会话。
             if (!com.amapilot.auto.CarMapControl.carConnected.value &&
                 !com.amapilot.auto.CarMapControl.carSessionActive.value
             ) {
-                NaviSession.stop()
+                if (navigating && NaviSession.isActive) NaviSession.stop()
+                if (!navigating && CruiseSession.isActive) CruiseSession.stop()
             }
         }
     }
 
-    // 到达终点：展示到达态 2s 后自动退出，调用方清空整个路线会话（行程已完成）
-    LaunchedEffect(navi.arrived) {
-        if (navi.arrived) {
-            kotlinx.coroutines.delay(2000)
-            onArrived()
+    LaunchedEffect(planFromCruise) {
+        if (!planFromCruise) return@LaunchedEffect
+        if (NaviSession.isActive) {
+            onPlanFinished(true)
+            return@LaunchedEffect
         }
+        val from = lastCruisePosition ?: com.amapilot.map.SystemLocations.lastKnownGcj(context)
+        if (CruiseSession.isActive) CruiseSession.stop()
+        val route = try {
+            if (from != null && destination != null) {
+                kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                    RoutePlanner(context).planDriveRoutes(from, destination).firstOrNull()
+                }
+            } else null
+        } catch (e: RouteException) {
+            android.util.Log.w("PhoneDrivingScreen", "Cruise route planning failed", e)
+            null
+        }
+        if (route != null) {
+            NaviSession.start(context, emulator, destination, route.pathId, destinationName = destinationName)
+        } else {
+            android.widget.Toast.makeText(
+                context, "算路失败，已返回巡航", android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+        onPlanFinished(route != null)
+    }
+
+    LaunchedEffect(navigating, navi.arrived) {
+        if (navigating && navi.arrived) onArrived()
     }
 
     LaunchedEffect(isNight) {
@@ -149,12 +190,10 @@ fun TbtScreen(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> mapView.onResume()
                 Lifecycle.Event.ON_PAUSE -> {
-                // 共享 MapView：车机会话持有渲染时手机退后台不得暂停——AA 投影
-                // 抢前台必触发 ON_PAUSE，暂停会把车机地图一起冻死
-                if (!com.amapilot.auto.CarMapControl.carConnected.value &&
-                    !com.amapilot.auto.CarMapControl.carSessionActive.value
-                ) mapView.onPause()
-            }
+                    if (!com.amapilot.auto.CarMapControl.carConnected.value &&
+                        !com.amapilot.auto.CarMapControl.carSessionActive.value
+                    ) mapView.onPause()
+                }
                 else -> Unit
             }
         }
@@ -183,13 +222,14 @@ fun TbtScreen(
             androidx.compose.runtime.mutableStateOf(com.amapilot.navigation.AutoZoom.MAX)
         }
         // 路线步骤预览模式：previewIndex 非空=预览该步（地图跳路口、顶部步骤卡、底部预览栏）
-        var previewIndex by remember { androidx.compose.runtime.mutableStateOf<Int?>(null) }
+        var previewIndex by remember(navigating) { androidx.compose.runtime.mutableStateOf<Int?>(null) }
         val steps by NaviSession.routeSteps.collectAsState()
         val previewStep = previewIndex?.let { steps.getOrNull(it) }
         val previewActive by androidx.compose.runtime.rememberUpdatedState(previewStep != null)
-        var showSteps by remember { androidx.compose.runtime.mutableStateOf(false) }
-        LaunchedEffect(viewport, cardBottom, barTop, cameraMode, previewActive) {
+        var showSteps by remember(navigating) { androidx.compose.runtime.mutableStateOf(false) }
+        LaunchedEffect(viewport, cardBottom, barTop, cameraMode, previewActive, followPaused) {
             if (viewport.width <= 0 || viewport.height <= 0) return@LaunchedEffect
+            if (followPaused && cameraMode == TbtCameraMode.FOLLOW && !previewActive) return@LaunchedEffect
             val y = if (cameraMode == TbtCameraMode.FOLLOW && !previewActive) {
                 phoneFollowAnchorY(viewport.height, cardBottom, barTop)
             } else {
@@ -199,7 +239,6 @@ fun TbtScreen(
         }
         LaunchedEffect(previewStep) {
             val step = previewStep ?: return@LaunchedEffect
-            followPaused = true
             camera.animate(
                 com.amap.api.maps.CameraUpdateFactory.newLatLngZoom(LatLng(step.lat, step.lng), 17f),
                 400
@@ -207,7 +246,7 @@ fun TbtScreen(
         }
         AndroidView(
             factory = {
-                com.amapilot.map.MapHolder.reset(mapView).map.apply {
+                MapHolder.reset(mapView).map.apply {
                     uiSettings.isZoomControlsEnabled = false
                     showBuildings(false)
                     isTrafficEnabled = true
@@ -220,8 +259,17 @@ fun TbtScreen(
                             lastTouchMs = android.os.SystemClock.elapsedRealtime()
                         }
                     }
-                    // 定位源 = 导航引擎位置（含 EMULATOR 模拟位置）
-                    setLocationSource(naviLocationSource())
+                    if (!navigating) {
+                        com.amapilot.map.SystemLocations.lastKnownGcj(context)?.let { seed ->
+                            val target = cameraPosition?.target
+                            if (target == null || com.amapilot.map.farApart(target, seed)) {
+                                moveCamera(CameraUpdateFactory.newCameraPosition(
+                                    CameraPosition(seed, CRUISE_ZOOM, 55f, 0f)
+                                ))
+                            }
+                        }
+                    }
+                    setLocationSource(locationSource)
                     // SDK 图标/精度圈透明化，箭头与相机自控
                     myLocationStyle = MyLocationStyle()
                         .myLocationType(MyLocationStyle.LOCATION_TYPE_SHOW)
@@ -233,6 +281,7 @@ fun TbtScreen(
                 }
                 mapView
             },
+            onRelease = { locationSource.deactivate() },
             modifier = Modifier.fillMaxSize().onSizeChanged { viewport = it }
         )
         var arrowMarker by remember { androidx.compose.runtime.mutableStateOf<com.amap.api.maps.model.Marker?>(null) }
@@ -244,7 +293,8 @@ fun TbtScreen(
             if (cameraMode == TbtCameraMode.NORTH) {
                 com.amap.api.maps.model.CameraPosition(position, 16f, 0f, 0f)
             } else {
-                com.amap.api.maps.model.CameraPosition(position, followZoom, 55f, lastBearing)
+                val zoom = if (showingNavigationNow) followZoom else CRUISE_ZOOM
+                CameraPosition(position, zoom, 55f, lastBearing)
             }
         }
 
@@ -299,42 +349,48 @@ fun TbtScreen(
             )
         }
 
-        LaunchedEffect(mapView) {
-            // 速度档位状态机（dive 分级确认，与车机同源；本屏独立实例）
-            val gearBox = com.amapilot.navigation.AutoZoom.GearBox()
-            // 停车冻结锚点（与车机 ticker 死区同语义）：fix 游走 ≤12m 不驱动箭头/相机
+        LaunchedEffect(mapView, showingNavigation) {
+            camera.cancel()
+            // 全览依赖路线；巡航继续使用普通跟随或正北视角。
+            if (!showingNavigation && cameraMode == TbtCameraMode.OVERVIEW) {
+                cameraMode = TbtCameraMode.FOLLOW
+                followPaused = false
+            }
+            val gearBox = AutoZoom.GearBox()
             var stopPosition: LatLng? = null
-            NaviSession.location.collect { loc ->
+            var previousFix: LatLng? = null
+            var firstFix = true
+            val locations = if (showingNavigation) NaviSession.location else CruiseSession.location
+            locations.collect { loc ->
                 val l = loc ?: return@collect
                 val coord = l.coord ?: return@collect
                 val fix = LatLng(coord.latitude, coord.longitude)
-                val st = NaviSession.state.value
-                // 停车只冻结车位和航向；机动距离与镜头缩放仍可更新。
+                val navState = NaviSession.state.value
+                val standstill = if (showingNavigation) navState.standstill else CruiseSession.state.value.standstill
                 val held = stopPosition
-                val frozen = st.standstill && held != null &&
-                    com.amap.api.maps.AMapUtils.calculateLineDistance(held, fix) <= 12f
-                val position = if (frozen && held != null) held else fix
-                stopPosition = position.takeIf { st.standstill }
-                val bearing = when {
-                    frozen -> lastBearing
+                val position = held?.takeIf {
+                    standstill && com.amap.api.maps.AMapUtils.calculateLineDistance(it, fix) <= 12f
+                } ?: fix
+                stopPosition = position.takeIf { standstill }
+                lastBearing = when {
+                    standstill && position === held -> lastBearing
                     l.roadBearing in 0.1f..359.9f -> l.roadBearing
                     l.bearing in 0.1f..359.9f -> l.bearing
+                    !showingNavigation -> cruiseBearing(previousFix, fix) ?: lastBearing
                     else -> lastBearing
                 }
-                val gear = gearBox.update(
-                    st.speedKmh.toFloat(), android.os.SystemClock.elapsedRealtime()
-                )
-                followZoom = com.amapilot.navigation.AutoZoom.approach(
-                    followZoom,
-                    com.amapilot.navigation.AutoZoom.target(
-                        st.speedKmh.toFloat(), st.stepRemainMeters.toFloat(),
-                        com.amapilot.navigation.AutoZoom.GEAR_DIVE[gear]
+                previousFix = fix
+                if (showingNavigation) {
+                    val speed = navState.speedKmh.toFloat()
+                    val gear = gearBox.update(speed, android.os.SystemClock.elapsedRealtime())
+                    followZoom = AutoZoom.approach(
+                        followZoom,
+                        AutoZoom.target(speed, navState.stepRemainMeters.toFloat(), AutoZoom.GEAR_DIVE[gear])
                     )
-                )
+                }
                 lastPosition = position
-                lastBearing = bearing
-                val firstFix = arrowMarker == null
-                if (firstFix) {
+                val marker = arrowMarker
+                if (marker == null) {
                     arrowMarker = mapView.map.addMarker(
                         com.amap.api.maps.model.MarkerOptions()
                             .position(position)
@@ -344,15 +400,17 @@ fun TbtScreen(
                             .visible(!previewActive)
                     )
                 } else {
-                    arrowMarker?.position = position
+                    marker.position = position
                 }
                 orientArrow(mapView.map.cameraPosition.bearing)
                 if (cameraMode != TbtCameraMode.OVERVIEW && !followPaused && !previewActive) {
-                    val target = followCamera() ?: return@collect
-                    val update = com.amap.api.maps.CameraUpdateFactory.newCameraPosition(target)
-                    if (firstFix) camera.animate(update, NAV_ENTRY_ANIM_MS)
-                    else camera.moveFollowing(update)
+                    followCamera()?.let { target ->
+                        val update = CameraUpdateFactory.newCameraPosition(target)
+                        if (firstFix) camera.animate(update, DRIVING_ENTRY_ANIM_MS)
+                        else camera.moveFollowing(update)
+                    }
                 }
+                firstFix = false
             }
         }
         DisposableEffect(Unit) {
@@ -375,65 +433,27 @@ fun TbtScreen(
                 )
             }
         }
-        var routePolyline by remember {
-            androidx.compose.runtime.mutableStateOf<com.amap.api.maps.model.Polyline?>(null)
-        }
-        LaunchedEffect(Unit) {
-            NaviSession.routePoints.collect { pts ->
-                routePolyline?.remove()
-                routePolyline = null
-                val points = pts.orEmpty()
-                if (points.isNotEmpty()) {
-                    // 转角圆滑（与车机三层线同源 RouteSmoothing）；join/cap 圆化
-                    routePolyline = mapView.map.addPolyline(
-                        PolylineOptions()
-                            .addAll(RouteSmoothing.smoothPoints(points))
-                            .width(18f).color(ROUTE_COLOR)
-                            .lineJoinType(PolylineOptions.LineJoinType.LineJoinRound)
-                            .lineCapType(PolylineOptions.LineCapType.LineCapRound)
-                    )
-                    android.util.Log.d(
-                        "TbtOverlay", "polyline added pts=${points.size} map=${System.identityHashCode(mapView.map)}"
-                    )
-                }
+        if (planFromCruise) {
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
+                shape = RoundedCornerShape(24.dp),
+            ) {
+                Text("算路中…", Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
             }
+        } else if (!showingNavigation) {
+            CruiseOverlay(
+                chromeShown = chromeShown,
+                following = !followPaused,
+                onSearchClick = onCruiseSearch,
+                onExit = onExit,
+                onRecenter = ::recenter,
+                onTopMeasured = { cardBottom = it },
+                onBottomMeasured = { barTop = it },
+            )
         }
-        DisposableEffect(Unit) { onDispose { routePolyline?.remove() } }
+        if (!showingNavigation) return@Box
 
-        // 终点/途经点标记：导航中保持可见；途经点观察 NaviSession 实时上图
-        val naviWaypoints by NaviSession.waypoints.collectAsState()
-        var destMarker by remember {
-            androidx.compose.runtime.mutableStateOf<com.amap.api.maps.model.Marker?>(null)
-        }
-        var waypointMarkers by remember {
-            androidx.compose.runtime.mutableStateOf<List<com.amap.api.maps.model.Marker>>(emptyList())
-        }
-        val destPinIcon = remember { pinDescriptor(context) }
-        LaunchedEffect(destination, naviWaypoints) {
-            destMarker?.remove()
-            destMarker = destination?.let { dest ->
-                mapView.map.addMarker(
-                    com.amap.api.maps.model.MarkerOptions().position(dest).icon(destPinIcon)
-                )
-            }
-            waypointMarkers.forEach { it.remove() }
-            waypointMarkers = naviWaypoints.mapIndexed { index, wp ->
-                mapView.map.addMarker(
-                    com.amap.api.maps.model.MarkerOptions()
-                        .position(LatLng(wp.lat, wp.lng))
-                        .icon(waypointDescriptor(context, index + 1))
-                        .anchor(0.5f, 0.5f)
-                        .zIndex(1500f)
-                )
-            }
-        }
-        DisposableEffect(Unit) {
-            onDispose {
-                destMarker?.remove()
-                waypointMarkers.forEach { it.remove() }
-            }
-        }
-
+        NavigationRouteOverlay(mapView, destination)
         androidx.compose.animation.AnimatedVisibility(
             visible = chromeShown,
             enter = androidx.compose.animation.slideInVertically(
@@ -606,6 +626,71 @@ fun TbtScreen(
             )
         }
     }
+}
+
+/** 导航路线图层独立于底图，退出导航时逐一移除。 */
+@Composable
+private fun NavigationRouteOverlay(mapView: MapView, destination: LatLng?) {
+    val context = LocalContext.current
+    var routePolyline by remember {
+        androidx.compose.runtime.mutableStateOf<com.amap.api.maps.model.Polyline?>(null)
+    }
+    LaunchedEffect(Unit) {
+        NaviSession.routePoints.collect { pts ->
+            routePolyline?.remove()
+            routePolyline = null
+            val points = pts.orEmpty()
+            if (points.isNotEmpty()) {
+                // 转角圆滑（与车机三层线同源 RouteSmoothing）；join/cap 圆化
+                routePolyline = mapView.map.addPolyline(
+                    PolylineOptions()
+                        .addAll(RouteSmoothing.smoothPoints(points))
+                        .width(18f).color(ROUTE_COLOR)
+                        .lineJoinType(PolylineOptions.LineJoinType.LineJoinRound)
+                        .lineCapType(PolylineOptions.LineCapType.LineCapRound)
+                )
+                android.util.Log.d(
+                    "TbtOverlay", "polyline added pts=${points.size} map=${System.identityHashCode(mapView.map)}"
+                )
+            }
+        }
+    }
+    DisposableEffect(Unit) { onDispose { routePolyline?.remove() } }
+
+    // 终点/途经点标记：导航中保持可见；途经点观察 NaviSession 实时上图
+    val naviWaypoints by NaviSession.waypoints.collectAsState()
+    var destMarker by remember {
+        androidx.compose.runtime.mutableStateOf<com.amap.api.maps.model.Marker?>(null)
+    }
+    var waypointMarkers by remember {
+        androidx.compose.runtime.mutableStateOf<List<com.amap.api.maps.model.Marker>>(emptyList())
+    }
+    val destPinIcon = remember { pinDescriptor(context) }
+    LaunchedEffect(destination, naviWaypoints) {
+        destMarker?.remove()
+        destMarker = destination?.let { dest ->
+            mapView.map.addMarker(
+                com.amap.api.maps.model.MarkerOptions().position(dest).icon(destPinIcon)
+            )
+        }
+        waypointMarkers.forEach { it.remove() }
+        waypointMarkers = naviWaypoints.mapIndexed { index, wp ->
+            mapView.map.addMarker(
+                com.amap.api.maps.model.MarkerOptions()
+                    .position(LatLng(wp.lat, wp.lng))
+                    .icon(waypointDescriptor(context, index + 1))
+                    .anchor(0.5f, 0.5f)
+                    .zIndex(1500f)
+            )
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            destMarker?.remove()
+            waypointMarkers.forEach { it.remove() }
+        }
+    }
+
 }
 
 /** 顶部转向卡：转向图标 + 大字距离 + 道路名；下方内嵌车道抽屉（有车道信息时下展）。 */
@@ -895,7 +980,16 @@ private fun RouteCardsRow() {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "${String.format("%.1f", option.lengthMeters / 1000.0)} 公里 · 红绿灯 ${option.trafficLights}",
+                        text = buildString {
+                            append(compactDistanceText(option.lengthMeters))
+                            val toll = routeTollText(option.tollYuan)
+                            if (toll.isNotEmpty()) append(" · $toll")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "红绿灯 ${option.trafficLights}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1292,7 +1386,8 @@ private val ACCENT: Color
     @Composable get() = MaterialTheme.colorScheme.primary
 
 /** 相机动画时长（毫秒）：进入导航视角飞行 / 回中 / 全览取景。 */
-private const val NAV_ENTRY_ANIM_MS = 600L
+private const val DRIVING_ENTRY_ANIM_MS = 600L
+private const val CRUISE_ZOOM = 15.5f
 private const val RECENTER_ANIM_MS = 300L
 private const val OVERVIEW_ANIM_MS = 600L
 
@@ -1307,29 +1402,38 @@ private enum class TbtCameraMode { FOLLOW, NORTH, OVERVIEW }
 /** 路线线色。 */
 private val ROUTE_COLOR = android.graphics.Color.rgb(0x1A, 0x73, 0xE8)
 
-/** 导航位置源：把 [NaviSession.location]（含模拟位置）转发给地图定位层。 */
-private fun naviLocationSource(): com.amap.api.maps.LocationSource =
+/** 巡航无航向时只用相邻定位间的明显位移估计方向。 */
+private fun cruiseBearing(previous: LatLng?, fix: LatLng): Float? {
+    previous ?: return null
+    val dx = (fix.longitude - previous.longitude) * kotlin.math.cos(Math.toRadians(fix.latitude))
+    val dy = fix.latitude - previous.latitude
+    if (dx * dx + dy * dy <= 5e-9) return null
+    return ((Math.toDegrees(kotlin.math.atan2(dx, dy)) + 360.0) % 360.0).toFloat()
+}
+
+/** 将当前驾驶会话的位置转发给地图的透明定位层。 */
+private fun drivingLocationSource(navigating: () -> Boolean): com.amap.api.maps.LocationSource =
     object : com.amap.api.maps.LocationSource {
         private var listener: com.amap.api.maps.LocationSource.OnLocationChangedListener? = null
         private var scope: kotlinx.coroutines.CoroutineScope? = null
 
         override fun activate(onLocationChangedListener: com.amap.api.maps.LocationSource.OnLocationChangedListener) {
+            deactivate()
             listener = onLocationChangedListener
             scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).also {
                 it.launch {
-                    NaviSession.location.collect { loc ->
-                        loc?.let { l ->
+                    snapshotFlow { navigating() }.collectLatest { navi ->
+                        val locations = if (navi) NaviSession.location else CruiseSession.location
+                        locations.collect { loc ->
+                            val coord = loc?.coord ?: return@collect
                             listener?.onLocationChanged(
-                                com.amap.api.location.AMapLocation("navi").apply {
-                                    l.coord?.let { c ->
-                                        latitude = c.latitude
-                                        longitude = c.longitude
-                                    }
-                                    speed = l.speed
-                                    // 箭头方向：道路方向 > GPS 方向角
+                                com.amap.api.location.AMapLocation(if (navi) "navi" else "cruise").apply {
+                                    latitude = coord.latitude
+                                    longitude = coord.longitude
+                                    speed = loc.speed
                                     bearing = when {
-                                        l.roadBearing in 0.1f..359.9f -> l.roadBearing
-                                        l.bearing in 0.1f..359.9f -> l.bearing
+                                        loc.roadBearing in 0.1f..359.9f -> loc.roadBearing
+                                        loc.bearing in 0.1f..359.9f -> loc.bearing
                                         else -> 0f
                                     }
                                     locationType = com.amap.api.location.AMapLocation.LOCATION_TYPE_GPS

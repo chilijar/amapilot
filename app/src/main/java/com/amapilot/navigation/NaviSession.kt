@@ -100,7 +100,8 @@ data class NaviRouteOption(
     val pathId: Int,
     val lengthMeters: Int,
     val durationSeconds: Int,
-    val trafficLights: Int
+    val trafficLights: Int,
+    val tollYuan: Int? = null,
 )
 
 /**
@@ -488,7 +489,8 @@ object NaviSession {
                     pathId = id,
                     lengthMeters = path.allLength,
                     durationSeconds = path.allTime,
-                    trafficLights = path.trafficLightCount
+                    trafficLights = path.trafficLightCount,
+                    tollYuan = path.tollCost.takeIf { it >= 0 }
                 )
             }
         // 当前选中路线仍存在则保留，否则取引擎默认（多路线重算后 ids[0]）

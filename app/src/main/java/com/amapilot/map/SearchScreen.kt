@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.amap.api.maps.model.LatLng
 import com.amap.api.services.help.Tip
 
 /**
@@ -69,6 +70,7 @@ fun SearchScreen(
     banner: String? = null,
     resetOnEnter: Boolean = false,
     initialQuery: String? = null,
+    distanceOrigin: LatLng? = null,
     viewModel: SearchViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -200,7 +202,9 @@ fun SearchScreen(
                     }
                     TipRow(
                         name = tip.name,
-                        sub = tip.district + tip.address,
+                        sub = if (point == null) tip.district + tip.address else placeDistanceSubtitle(
+                            distanceOrigin, point.latitude, point.longitude, tip.district + tip.address
+                        ),
                         onClick = {
                             if (asPoi != null) {
                                 // 联想即具体 POI：直接选中（按名字重搜在 v11 周边偏置下会丢身份）
@@ -220,7 +224,7 @@ fun SearchScreen(
                 items(state.results, key = { it.id }) { poi ->
                     TipRow(
                         name = poi.name,
-                        sub = poi.address,
+                        sub = placeDistanceSubtitle(distanceOrigin, poi.lat, poi.lng, poi.address),
                         onClick = { onPoiSelected(poi) },
                         onFavorite = { onFavorite(poi) },
                         favorited = favorites.any { it.id == poi.id }
@@ -264,13 +268,13 @@ fun SearchScreen(
                     it.kind == com.amapilot.data.FavoritePlace.Kind.NORMAL
                 }
                 home?.let {
-                    item(key = "fav_${it.id}") { FavoriteRow(it) { selectFavorite(it) } }
+                    item(key = "fav_${it.id}") { FavoriteRow(it, distanceOrigin) { selectFavorite(it) } }
                 }
                 work?.let {
-                    item(key = "fav_${it.id}") { FavoriteRow(it) { selectFavorite(it) } }
+                    item(key = "fav_${it.id}") { FavoriteRow(it, distanceOrigin) { selectFavorite(it) } }
                 }
                 items(normals, key = { "fav_${it.id}" }) { fav ->
-                    FavoriteRow(fav) { selectFavorite(fav) }
+                    FavoriteRow(fav, distanceOrigin) { selectFavorite(fav) }
                 }
             }
             else -> LazyColumn(modifier = Modifier.navigationBarsPadding()) {
@@ -317,7 +321,7 @@ fun SearchScreen(
                         )
                         TipRow(
                             name = rec.name,
-                            sub = rec.address,
+                            sub = placeDistanceSubtitle(distanceOrigin, rec.lat, rec.lng, rec.address),
                             onClick = { onPoiSelected(hPoi) },
                             onFavorite = { onFavorite(hPoi) },
                             favorited = favorites.any { f -> f.id == hPoi.id },
@@ -429,7 +433,11 @@ private fun MenuEntryRow(
 
 /** 已保存地点行：家/公司图标 + 名称 + 地址，点击作为目的地。 */
 @Composable
-private fun FavoriteRow(fav: com.amapilot.data.FavoritePlace, onClick: () -> Unit) {
+private fun FavoriteRow(
+    fav: com.amapilot.data.FavoritePlace,
+    distanceOrigin: LatLng?,
+    onClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -455,9 +463,10 @@ private fun FavoriteRow(fav: com.amapilot.data.FavoritePlace, onClick: () -> Uni
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(fav.name, style = MaterialTheme.typography.bodyLarge)
-            if (fav.address.isNotBlank()) {
+            val subtitle = placeDistanceSubtitle(distanceOrigin, fav.lat, fav.lng, fav.address)
+            if (subtitle.isNotBlank()) {
                 Text(
-                    fav.address,
+                    subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

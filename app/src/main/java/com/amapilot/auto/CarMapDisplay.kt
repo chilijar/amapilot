@@ -3,6 +3,7 @@ package com.amapilot.auto
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.compose.material3.MaterialTheme
@@ -24,6 +25,7 @@ import com.amap.api.maps.model.MyLocationStyle
 import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
 import com.amapilot.map.carAwareGpsSource
+import com.amapilot.navigation.AutoZoom
 import com.amapilot.navigation.NaviSession
 import com.amapilot.navigation.RouteSmoothing
 import com.amapilot.navigation.USER_CAM_IDLE_MS
@@ -141,6 +143,7 @@ data class RouteSelOption(
     val lightsText: String,
     val deltaText: String,
     val current: Boolean,
+    val tollText: String = "",
 )
 
 /**
@@ -451,7 +454,8 @@ object CarMapControl {
                 pathId = o.pathId,
                 label = "路线 ${i + 1}",
                 timeText = fmtDuration(o.durationSeconds),
-                distText = fmtDistance(o.lengthMeters),
+                distText = com.amapilot.navigation.compactDistanceText(o.lengthMeters),
+                tollText = com.amapilot.navigation.routeTollText(o.tollYuan),
                 lightsText = if (o.trafficLights > 0) "${o.trafficLights} 红绿灯" else "",
                 deltaText = when {
                     o.pathId == sel -> "当前"
@@ -494,11 +498,6 @@ object CarMapControl {
     private fun fmtDuration(seconds: Int): String = when {
         seconds >= 3600 -> String.format("%.1f 小时", seconds / 3600.0)
         else -> "${maxOf(1, seconds / 60)} 分钟"
-    }
-
-    private fun fmtDistance(meters: Int): String = when {
-        meters >= 1000 -> String.format("%.1f km", meters / 1000.0)
-        else -> "$meters m"
     }
 
     /** 手机端是否前台（Surface 重挂时据此决定是否恢复车机渲染）。 */
@@ -675,36 +674,40 @@ class CarMapDisplay(private val context: Context) {
 
     private val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
-    private var pendingSurface: Surface? = null
-    private var pendingW = 0
-    private var pendingH = 0
+    private class SurfaceRequest(
+        val surface: Surface,
+        val width: Int,
+        val height: Int,
+        val hostDpi: Int,
+        val receivedAt: Long,
+    ) {
+        fun elapsedMs(): Long = SystemClock.elapsedRealtime() - receivedAt
+    }
 
-    /** 宿主最近上报的 dpi（[start] 传入；VD 创建时经 [sanitizeDensity] 落地）。 */
     @Volatile
-    private var pendingDpi: Int = 160
+    private var pendingSurface: SurfaceRequest? = null
 
     @Volatile
     var running = false
         private set
 
-    /** 宿主 Surface 就绪（binder 线程调用，必须**毫秒级返回**）：已持久 → 立即热换；
-     *  冷启动 → 按 [CarBootPace] 分级延迟建 VD（引擎初始化不得占主线程，否则回调 ANR）。 */
+    /** 宿主 Surface 回调只登记目标；VD 在后台准备，窗口仍在主线程挂载。 */
     fun start(carSurface: Surface, width: Int, height: Int, hostDpi: Int) {
-        Log.i(
-            TAG, "host surface ready ${width}x${height} dpi=$hostDpi " +
-                "valid=${carSurface.isValid} warm=${sharedVirtualDisplay != null}"
-        )
-        pendingSurface = carSurface
-        pendingW = width
-        pendingH = height
-        pendingDpi = hostDpi
-        handler.removeCallbacksAndMessages(null)
-        if (sharedVirtualDisplay != null && sharedPresentation != null) {
-            handler.post { attachSurface(carSurface, width, height) }
-        } else {
-            handler.postDelayed({
-                executor.execute { startInternal() }
-            }, CarBootPace.startDelayMs(context))
+        val request = SurfaceRequest(carSurface, width, height, hostDpi, SystemClock.elapsedRealtime())
+        pendingSurface = request
+        handler.post {
+            if (pendingSurface !== request) return@post
+            val warm = sharedVirtualDisplay != null && sharedPresentation != null
+            Log.i(TAG, "host surface ready ${width}x${height} dpi=$hostDpi valid=${carSurface.isValid} warm=$warm")
+            if (warm) {
+                attachSurface(carSurface, width, height)
+            } else {
+                // 真机立即准备 VD；MapView 仍单独错峰挂载。模拟器保留宿主回调保护窗口。
+                val delay = if (CarBootPace.isFast(context)) 0L else CarBootPace.startDelayMs(context)
+                handler.postDelayed({
+                    if (pendingSurface === request) executor.execute { startInternal(request) }
+                }, delay)
+            }
         }
     }
 
@@ -739,18 +742,20 @@ class CarMapDisplay(private val context: Context) {
 
     /** 负载门：/proc/stat 双采样利用率 < [LOAD_GATE_THRESHOLD] 放行，否则 2s 一拍，
      *  最多 [LOAD_GATE_MAX_MS]（超时仍挂载）。/proc/loadavg 被 SELinux 挡故用利用率。 */
-    private fun waitForLoadOrTimeout() {
+    private fun waitForLoadOrTimeout(request: SurfaceRequest): Boolean {
         val deadline = android.os.SystemClock.elapsedRealtime() + LOAD_GATE_MAX_MS
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
             val util = readCpuUtilPercent()
+            if (pendingSurface !== request) return false
             if (util < LOAD_GATE_THRESHOLD) {
                 Log.i(TAG, "load gate pass: cpu=${util}%")
-                return
+                return true
             }
             Log.i(TAG, "load gate wait: cpu=${util}%")
             Thread.sleep(2000)
         }
         Log.w(TAG, "load gate timeout (cpu still busy), proceeding")
+        return pendingSurface === request
     }
 
     /** 双采样 /proc/stat 首行求 200ms 窗口 CPU 利用率（0-100）。 */
@@ -770,54 +775,46 @@ class CarMapDisplay(private val context: Context) {
         if (total <= 0) 0 else ((total - idle) * 100 / total).toInt()
     }.getOrDefault(0)
 
-    private fun startInternal() {
-        val carSurface = pendingSurface ?: return
-        val width = pendingW
-        val height = pendingH
-        if (!carSurface.isValid) {
-            Log.w(TAG, "host surface gone before start"); return
-        }
-        // 负载门：冷会话挂 Presentation（引擎初始化占主线程）须避开手机高负载窗口，
-        // 否则宿主回调排在初始化后超 5s 时限 = ANR。后台线程等待，不占宿主回调。
-        waitForLoadOrTimeout()
-        vdDensityDpi = sanitizeDensity(pendingDpi)
+    private fun startInternal(request: SurfaceRequest) {
+        if (pendingSurface !== request || !request.surface.isValid) return
+        // 后台负载门保留；旧 Surface 在等待期间失效时不再挂窗。
+        if (!waitForLoadOrTimeout(request) || !request.surface.isValid) return
+        val density = sanitizeDensity(request.hostDpi)
         val dm = context.getSystemService(DisplayManager::class.java) ?: return
-        val vd = dm.createVirtualDisplay(
-            "amapilot-car", width, height, vdDensityDpi, carSurface,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
-            null, null
-        ) ?: run {
-            Log.e(TAG, "createVirtualDisplay failed"); return
-        }
-        sharedVirtualDisplay = vd
-        sharedW = width
-        sharedH = height
-        running = true
-        CarMapControl.setSurfaceSize(width, height)
-        val display = vd.display
-        Log.i(TAG, "virtual display ${display.displayId} created (${width}x${height})")
-        // 渲染尺寸取证：VD 密度对齐宿主后引擎地名 = dp 语义随密度缩放；
-        // scale 被 2048 GL 上限顶高时缩小地名 trick 失效
-        val probeScale = safeMapScale(width, height)
-        Log.i(
-            TAG, "render probe: vdDensity=$vdDensityDpi hostDpi=$pendingDpi " +
-                "scale=$probeScale layout=${(width / probeScale).toInt()}x${(height / probeScale).toInt()} " +
-                "routePx=${(ROUTE_WIDTH * densityFactor).toInt()}"
-        )
-        // Presentation 是外部显示的官方通道（Activity 启动需签名权限，走不通）
-        val appContext = context.applicationContext
+        val vd = runCatching {
+            dm.createVirtualDisplay(
+                "amapilot-car", request.width, request.height, density, request.surface,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+                null, null
+            )
+        }.onFailure { Log.e(TAG, "createVirtualDisplay failed", it) }.getOrNull() ?: return
+        Log.i(TAG, "virtual display ${vd.display.displayId} created after ${request.elapsedMs()}ms " +
+            "(${request.width}x${request.height} dpi=$density)")
         handler.post {
-            sharedPresentation = CarMapPresentation(appContext, display).also { p ->
-                runCatching { p.show() }
-                    .onFailure { Log.e(TAG, "presentation show failed", it) }
+            if (pendingSurface !== request || !request.surface.isValid) {
+                vd.release()
+                return@post
             }
+            vdDensityDpi = density
+            CarMapControl.setSurfaceSize(request.width, request.height)
+            val presentation = CarMapPresentation(context.applicationContext, vd.display, request.receivedAt)
+            runCatching { presentation.show() }.onFailure {
+                Log.e(TAG, "presentation show failed", it)
+                presentation.dismiss()
+                vd.release()
+                return@post
+            }
+            sharedVirtualDisplay = vd
+            sharedPresentation = presentation
+            sharedW = request.width
+            sharedH = request.height
+            running = true
         }
     }
 
     /** 宿主 Surface 销毁（binder 线程）：摘除 VD 目标 + 暂停渲染，地图常驻。 */
     fun stop() {
         pendingSurface = null
-        handler.removeCallbacksAndMessages(null)
         running = false
         // 会话视觉结束：手机端退出"已连接车机"辅助态（地图本体保留）
         CarMapControl.carSessionActive.value = false
@@ -831,7 +828,6 @@ class CarMapDisplay(private val context: Context) {
     /** 进程级收尾（真正销毁引擎；日常 Surface/会话切换绝不走到这里）。 */
     fun destroy() {
         pendingSurface = null
-        handler.removeCallbacksAndMessages(null)
         running = false
         handler.post {
             sharedPresentation?.dismiss()
@@ -956,7 +952,11 @@ internal object CarBootPace {
  * [MapView] + 系统 GPS 定位源，相机跟随/手势经 [CarMapControl] 中转。
  */
 
-class CarMapPresentation(outerContext: Context, display: android.view.Display) :
+class CarMapPresentation(
+    outerContext: Context,
+    display: android.view.Display,
+    private val surfaceReceivedAt: Long,
+) :
     android.app.Presentation(outerContext, display),
     androidx.lifecycle.LifecycleOwner,
     androidx.savedstate.SavedStateRegistryOwner {
@@ -989,29 +989,25 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         if (!searchExpandedState.value) CarSearchRelay.reset()
     }
 
-    private var appliedMapStyle: Pair<Boolean, Boolean>? = null
+    private var appliedMapType: Int? = null
     private val logoSize = androidx.compose.runtime.mutableStateOf(
         androidx.compose.ui.unit.IntSize(CarUiGeometry.LOGO_FALLBACK_WIDTH, CarUiGeometry.LOGO_FALLBACK_HEIGHT)
     )
 
-    /** 底图按昼夜和驾驶/浏览状态切换；保留道路文字、实时路况和高德标识。 */
+    /** 共用带 3D 建筑的底图，按车辆昼夜切换。 */
+    private fun carMapType(night: Boolean): Int =
+        if (night) com.amap.api.maps.AMap.MAP_TYPE_NIGHT else com.amap.api.maps.AMap.MAP_TYPE_NORMAL
+
     private fun applyMapDayNight() {
         val night = CarMapControl.resolveNight(context)
         CarMapControl.resolvedNight.value = night
         val map = aMap ?: return
-        val driving = (NaviSession.isActive || com.amapilot.navigation.CruiseSession.isActive) &&
-            CarMapControl.routeSelect.value == null
-        val style = night to driving
-        if (appliedMapStyle == style) return
+        val mapType = carMapType(night)
+        if (appliedMapType == mapType) return
         runCatching {
-            map.mapType = when {
-                driving && night -> com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
-                driving -> com.amap.api.maps.AMap.MAP_TYPE_NAVI
-                night -> com.amap.api.maps.AMap.MAP_TYPE_NIGHT
-                else -> com.amap.api.maps.AMap.MAP_TYPE_NORMAL
-            }
-            map.showBuildings(!driving)
-            appliedMapStyle = style
+            map.mapType = mapType
+            map.showBuildings(true)
+            appliedMapType = mapType
             updateLogoSize()
         }.onFailure { Log.w(TAG, "applyMapDayNight failed", it) }
     }
@@ -1116,7 +1112,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         CarMapControl.carSessionActive.value = true
         Log.i(
             TAG, "CarMapPresentation created @${System.identityHashCode(this)} " +
-                "(car virtual display, night style; mapview deferred)"
+                "after ${SystemClock.elapsedRealtime() - surfaceReceivedAt}ms (MapView deferred)"
         )
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
             if (!deferredMapDead) initMapView(savedInstanceState, root)
@@ -1125,18 +1121,32 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
 
     /** Presentation dismiss 后延迟任务不得再挂 MapView。 */
     private var deferredMapDead = false
+    private var surfaceAttached = true
 
     /** 延后挂载 AMap MapView（主线程重活，错开宿主回调风暴）。 */
     private fun initMapView(
         savedInstanceState: Bundle?,
         root: android.widget.FrameLayout,
     ) {
-        val view = MapView(
-            context,
-            com.amap.api.maps.AMapOptions()
-                // 高德 logo 为合规水印，无 API 隐藏，仅可换位：移出左下卡片区
-                .logoPosition(com.amap.api.maps.AMapOptions.LOGO_POSITION_BOTTOM_RIGHT)
-        )
+        val startedAt = SystemClock.elapsedRealtime()
+        val options = com.amap.api.maps.AMapOptions()
+            .logoPosition(com.amap.api.maps.AMapOptions.LOGO_POSITION_BOTTOM_RIGHT)
+            .mapType(carMapType(CarMapControl.resolveNight(context)))
+        // 首帧按跟随视角请求瓦片，避免先显示 14.5 级俯视再突然拉近、抬倾角。
+        val initialFix = liveFollowFix()
+        initialFix?.let { fix ->
+            val northUp = CarMapControl.cameraMode.value == CarMapControl.CameraMode.NORTH
+            val zoom = autoZoomFor(
+                fix.speedKmh, fix.maneuverRemain, AutoZoom.GEAR_DIVE[AutoZoom.gearForSpeed(fix.speedKmh)]
+            )
+            val tilt = if (northUp) 0f else
+                AutoZoom.maneuverLiftTilt(fix.speedKmh, fix.maneuverRemain, carTilt())
+            val bearing = if (northUp) 0f else fix.bearing
+            options.camera(CameraPosition(LatLng(fix.lat, fix.lng), zoom, tilt, bearing))
+            lastHeading = fix.bearing
+            Log.i(TAG, "initial camera: zoom=$zoom tilt=$tilt heading=$bearing")
+        }
+        val view = MapView(context, options)
         mapView = view
         // 必须在 Presentation 窗口 attach 后再 onCreate：MapHolder.acquire 的首建在
         // show() 之前（无 window），真机 VD 上引擎不会 load；二次 onCreate 有意保留
@@ -1148,10 +1158,11 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
 
         val map = view.map
         aMap = map
+        applyMapDayNight()
         // 同步渲染暂停态：共享 MapView 可能被上一 Presentation/手机前台暂停留在
         // onPause；新实例 rendering 初值 true 会让 resumeRendering 空跳 = 永久黑屏
         rendering = false
-        if (CarMapControl.phoneForeground) pauseRendering() else resumeRendering()
+        if (surfaceAttached && !CarMapControl.phoneForeground) resumeRendering() else view.onPause()
         map.setOnCameraChangeListener(object : com.amap.api.maps.AMap.OnCameraChangeListener {
             override fun onCameraChange(p: com.amap.api.maps.model.CameraPosition?) {
                 CarMapControl.cameraTick.value++
@@ -1164,13 +1175,12 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         map.setOnMapLoadedListener {
             updateLogoSize()
             mapLoaded = true
-            Log.i(TAG, "AMap engine loaded (car display)")
+            Log.i(TAG, "AMap engine loaded (car display) after ${SystemClock.elapsedRealtime() - surfaceReceivedAt}ms")
             // 取景中心对齐可见区（副窗口态下不是表面中心）
             applyViewportCenter(CarMapControl.metrics.value)
             // 首帧定位：会话位置/系统 lastKnown(GCJ) 兜底，消灭"先北京默认中心再跳回"
-            val seed = bestKnownPosition()
-            if (seed != null) {
-                moveCamera(seed.latitude, seed.longitude, 0f)
+            (liveFollowFix() ?: initialFix)?.let { fix ->
+                moveCamera(fix.lat, fix.lng, fix.bearing, fix.speedKmh, fix.maneuverRemain)
             }
             redrawRoute()
             // Surface 重建后覆盖物被清：选路仍开着则从控制层缓存重绘备选线/徽标
@@ -1212,7 +1222,6 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             NaviSession.routeOptions.collect { CarMapControl.refreshRouteSelectView() }
         }
         // 底图昼夜：车连跟车辆态，未连回退手机系统；设置页可覆盖（[CarMapControl.resolveNight]）
-        applyMapDayNight()
         scope.launch { CarMapControl.carDarkMode.collect { applyMapDayNight() } }
         scope.launch { CarMapControl.dayNightTick.collect { applyMapDayNight() } }
         // 实时路况层（与手机端 MapScreen/TbtScreen/CruiseScreen 一致）
@@ -1265,10 +1274,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
                 moveCamera(loc.latitude, loc.longitude, loc.bearing)
             }
         }
-        scope.launch { NaviSession.activeFlow.collect { applyMapDayNight() } }
-        scope.launch { com.amapilot.navigation.CruiseSession.activeFlow.collect { applyMapDayNight() } }
-        scope.launch { CarMapControl.routeSelect.collect { applyMapDayNight() } }
-        map.moveCamera(CameraUpdateFactory.zoomTo(14.5f))
+        if (initialFix == null) map.moveCamera(CameraUpdateFactory.zoomTo(14.5f))
 
         // MapView 几何缩放（[mapViewScale]）：1/SCALE 尺寸布局 + pivot 0,0 缩放，
         // 底图地名字体等比缩小到接近卡片字号；GL 表面填充开销 1/SCALE²
@@ -1290,6 +1296,8 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
                 )
             )
         }
+        Log.i(TAG, "MapView mounted after ${SystemClock.elapsedRealtime() - surfaceReceivedAt}ms " +
+            "(init=${SystemClock.elapsedRealtime() - startedAt}ms)")
         updateLogoSize()
         // 叠加层与引擎加载解耦：真机 VD 上 onMapLoaded 可能分钟级才到，门控其上会让
         // 整屏黑到引擎就绪；创建后先挂 overlay（延迟按启动分级），onMapLoaded 路径作
@@ -1298,9 +1306,9 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             .postDelayed({ attachOverlay() }, CarBootPace.overlayDelayMs(context))
     }
 
-    /** onMapLoaded 后 2s 挂载 Compose 叠加层（错峰主线程重活，防宿主回调 ANR）。 */
+    /** 独立于地图加载回调挂载叠加层；延迟任务可安全重复执行。 */
     private fun attachOverlay() {
-        if (composeView != null) return
+        if (composeView != null || deferredMapDead) return
         val compose = androidx.compose.ui.platform.ComposeView(context).apply {
             setContent {
                 val navi by com.amapilot.navigation.NaviSession.state.collectAsState()
@@ -1327,7 +1335,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         (mapView?.parent as? android.view.ViewGroup)?.addView(
             compose, android.widget.FrameLayout.LayoutParams(-1, -1)
         )
-        Log.i(TAG, "overlay attached")
+        Log.i(TAG, "overlay attached after ${SystemClock.elapsedRealtime() - surfaceReceivedAt}ms")
     }
 
     /** 投影通道暴露给选路自绘层（CarMapControl.projectToScreen）。 */
@@ -2447,6 +2455,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
 
     /** Surface 摘除：暂停渲染（引擎/状态全保留）。 */
     fun onSurfaceDetached() {
+        surfaceAttached = false
         pauseRendering()
     }
 
@@ -2458,6 +2467,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
      *  到当前位置」的根因。活位置优先级：导航/巡航会话（进程级，断开期间仍在跑）
      *  → AA 车机 GPS（[CarSensorRelay]，WGS84）→ 冻结位兜底。 */
     fun onSurfaceReattached() {
+        surfaceAttached = true
         if (!CarMapControl.phoneForeground) resumeRendering()
         if (mapLoaded) {
             val live = liveFollowFix()
@@ -2759,7 +2769,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
     }
 
     fun resumeRendering() {
-        if (rendering) return
+        if (rendering || !surfaceAttached) return
         rendering = true
         runCatching { mapView?.onResume() }
         Log.i(TAG, "car map rendering resumed")

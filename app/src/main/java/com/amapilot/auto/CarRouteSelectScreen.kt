@@ -69,7 +69,7 @@ class CarRouteSelectScreen(carContext: CarContext) : Screen(carContext) {
                                                 if (o.deltaText.isNotBlank()) "  " + o.deltaText else ""
                                         )
                                         .addText(
-                                            listOf(o.distText, o.lightsText)
+                                            listOf(o.distText, o.tollText, o.lightsText)
                                                 .filter { it.isNotBlank() }
                                                 .joinToString(" · ")
                                         )
