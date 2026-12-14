@@ -26,7 +26,7 @@ import com.amapilot.ui.theme.GmColors
  * 车速圆环（手机 TBT/巡航 与车机巡航共用）：圆底 + 彩色环描边（正常 [ringColor]，
  * 超速按超出量分档 <10 黄 / 10~20 橙 / >20 红）+ 限速内环细刻度 + 中心大字车速 + km/h。
  * 两侧只差色板尺寸与限速形态：手机 72dp 主题色（限速仅内环刻度）；车机 52dp 自配色
- * 并加 [limitLabel] 文字行。
+ * 使用 [stackLabels] 紧凑纵排，限速有效时再加 [limitLabel] 文字行。
  */
 @Composable
 fun SpeedRing(
@@ -44,6 +44,7 @@ fun SpeedRing(
     speedFontSize: TextUnit = 22.sp,
     unitFontSize: TextUnit = 10.sp,
     limitLabel: (@Composable () -> Unit)? = null,
+    stackLabels: Boolean = false,
 ) {
     // 超速分档（超出限速 km/h）：1~9 黄 / 10~20 橙 / 21+ 红；内环随档同色
     val over = speedKmh - limitKmh
@@ -75,17 +76,18 @@ fun SpeedRing(
                 )
             }
         }
-        if (limitLabel != null) {
+        if (stackLabels || limitLabel != null) {
             // 车机形态：速度/单位/限速 居中堆叠
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "$speedKmh",
                     fontSize = speedFontSize,
+                    lineHeight = speedFontSize,
                     fontWeight = FontWeight.Bold,
                     color = textColor
                 )
-                Text(text = "km/h", fontSize = unitFontSize, color = subTextColor)
-                limitLabel()
+                Text(text = "km/h", fontSize = unitFontSize, lineHeight = unitFontSize, color = subTextColor)
+                limitLabel?.invoke()
             }
         } else {
             Text(

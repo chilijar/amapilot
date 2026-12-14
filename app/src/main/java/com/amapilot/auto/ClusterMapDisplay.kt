@@ -7,6 +7,7 @@ import android.hardware.display.VirtualDisplay
 import android.location.Location
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import android.widget.FrameLayout
@@ -119,23 +120,24 @@ object ClusterMapDisplay {
             TAG, "cluster surface ready ${width}x$height dpi=$hostDpi " +
                 "valid=${surface.isValid} warm=${sharedVirtualDisplay != null}"
         )
+        val attachedAt = SystemClock.elapsedRealtime()
         pendingSurface = surface
         pendingW = width
         pendingH = height
         pendingDpi = hostDpi
         handler.removeCallbacksAndMessages(null)
         if (sharedVirtualDisplay != null && sharedPresentation != null) {
-            handler.post { attachSurface(surface, width, height) }
+            handler.post { attachSurface(surface, width, height, attachedAt) }
         } else {
             val appContext = context.applicationContext
             handler.postDelayed({
-                executor.execute { startInternal(appContext) }
+                executor.execute { startInternal(appContext, attachedAt) }
             }, CarBootPace.startDelayMs(appContext))
         }
     }
 
     /** 热换 Surface：VD 重定向 + 恢复渲染。 */
-    private fun attachSurface(surface: Surface, width: Int, height: Int) {
+    private fun attachSurface(surface: Surface, width: Int, height: Int, attachedAt: Long) {
         val vd = sharedVirtualDisplay ?: return
         if (!surface.isValid) {
             Log.w(TAG, "attach: surface already invalid"); return
@@ -147,13 +149,13 @@ object ClusterMapDisplay {
                 sharedH = height
             }
             vd.setSurface(surface)
-        }.onFailure { Log.e(TAG, "cluster surface re-attach failed", it) }
+        }.onFailure { Log.e(TAG, "cluster surface re-attach failed", it) }.getOrElse { return }
         running = true
-        sharedPresentation?.onSurfaceReattached()
+        sharedPresentation?.onSurfaceReattached(attachedAt)
         Log.i(TAG, "cluster surface re-attached (${width}x$height)")
     }
 
-    private fun startInternal(appContext: Context) {
+    private fun startInternal(appContext: Context, attachedAt: Long) {
         val surface = pendingSurface ?: return
         val width = pendingW
         val height = pendingH
@@ -176,7 +178,7 @@ object ClusterMapDisplay {
         running = true
         Log.i(TAG, "cluster virtual display ${vd.display.displayId} created (${width}x$height @${density}dpi)")
         handler.post {
-            sharedPresentation = ClusterMapPresentation(appContext, vd.display).also { p ->
+            sharedPresentation = ClusterMapPresentation(appContext, vd.display, attachedAt).also { p ->
                 runCatching { p.show() }
                     .onFailure { Log.e(TAG, "cluster presentation show failed", it) }
             }
@@ -223,11 +225,18 @@ object ClusterMapDisplay {
  * 位置源：导航 → [NaviSession.location]，巡航 → [CruiseSession.location]，空闲 → 系统 GPS
  * （经 SDK 定位层监听缓存，图标透明化，箭头自绘）。
  */
-class ClusterMapPresentation(outerContext: Context, display: android.view.Display) :
+class ClusterMapPresentation(
+    outerContext: Context,
+    display: android.view.Display,
+    attachedAt: Long,
+) :
     android.app.Presentation(outerContext, display) {
 
     private var mapView: MapView? = null
     private var aMap: AMap? = null
+    private var surfaceAttachedAt = attachedAt
+    private var firstFollowPending = true
+    private var warmSurface = false
 
     @Volatile
     private var mapLoaded = false
@@ -294,7 +303,7 @@ class ClusterMapPresentation(outerContext: Context, display: android.view.Displa
         if (CarMapControl.phoneForeground) pauseRendering() else resumeRendering()
         map.setOnMapLoadedListener {
             mapLoaded = true
-            Log.i(TAG, "AMap engine loaded (cluster display)")
+            Log.i(TAG, "cluster SDK map loaded after ${SystemClock.elapsedRealtime() - surfaceAttachedAt}ms (warm=$warmSurface)")
             applyMapDayNight()
             redrawRoute()
         }
@@ -437,6 +446,11 @@ class ClusterMapPresentation(outerContext: Context, display: android.view.Displa
             )
         )
         updateArrow(map, fix.latitude, fix.longitude, lastBearing, lastBearing)
+        if (firstFollowPending) {
+            firstFollowPending = false
+            Log.i(TAG, "cluster first follow update after ${SystemClock.elapsedRealtime() - surfaceAttachedAt}ms " +
+                "(warm=$warmSurface navi=$navi route=${routePolyline != null})")
+        }
     }
 
     /**
@@ -497,7 +511,11 @@ class ClusterMapPresentation(outerContext: Context, display: android.view.Displa
     }
 
     /** Surface 重挂：恢复渲染（手机前台态除外）。 */
-    fun onSurfaceReattached() {
+    fun onSurfaceReattached(attachedAt: Long) {
+        surfaceAttachedAt = attachedAt
+        warmSurface = true
+        firstFollowPending = true
+        Log.i(TAG, "cluster surface bound after ${SystemClock.elapsedRealtime() - attachedAt}ms (sdkLoaded=$mapLoaded)")
         if (!CarMapControl.phoneForeground) resumeRendering()
     }
 

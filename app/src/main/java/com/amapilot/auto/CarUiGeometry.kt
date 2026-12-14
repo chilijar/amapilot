@@ -382,13 +382,21 @@ object CarUiGeometry {
     fun speedBadgeX(m: CarScreenMetrics): Int =
         (selfRailX(m) - SPEED_BADGE_RAIL_GAP - SPEED_BADGE_SIZE).coerceAtLeast(m.left)
 
-    /** 车速环顶缘：与竖排底钮同底锚（SELF_RAIL_BOTTOM 基线，视觉同排）。 */
-    fun speedBadgeY(m: CarScreenMetrics): Int =
-        (m.bottom - SELF_RAIL_BOTTOM - SPEED_BADGE_SIZE).coerceAtLeast(m.top)
+    /** 常态靠底钮对齐；右下角标识与车速环相交时，只把车速环上移。 */
+    fun speedBadgeY(m: CarScreenMetrics, logoWidth: Int = 0, logoHeight: Int = 0): Int {
+        val baseline = m.bottom - SELF_RAIL_BOTTOM
+        val logoLeft = m.width - logoWidth - LOGO_EDGE_MARGIN
+        val logoTop = m.height - logoHeight - LOGO_EDGE_MARGIN
+        val overlapsLogo = logoWidth > 0 && logoHeight > 0 &&
+            speedBadgeX(m) + SPEED_BADGE_SIZE + SPEED_BADGE_RAIL_GAP > logoLeft
+        val bottom = if (overlapsLogo) minOf(baseline, logoTop - SPEED_BADGE_RAIL_GAP) else baseline
+        return bottom - SPEED_BADGE_SIZE
+    }
 
-    /** 极窄窗守卫：环与左列卡片仍需留隙；放不下时隐藏（车速是次级信息）。 */
-    fun speedBadgeFits(m: CarScreenMetrics): Boolean =
-        speedBadgeX(m) - (turnCardX(m) + turnCardWidth(m)) >= SPEED_BADGE_RAIL_GAP
+    /** 极窄/矮窗中放不下时隐藏车速环。 */
+    fun speedBadgeFits(m: CarScreenMetrics, logoWidth: Int = 0, logoHeight: Int = 0): Boolean =
+        speedBadgeX(m) - (turnCardX(m) + turnCardWidth(m)) >= SPEED_BADGE_RAIL_GAP &&
+            speedBadgeY(m, logoWidth, logoHeight) >= m.top
 
     // ── 底部居中：全览胶囊 ──
 
@@ -398,8 +406,10 @@ object CarUiGeometry {
     fun overviewPillTop(m: CarScreenMetrics): Int =
         (m.bottom - NAV_BTN_ROW_BOTTOM - OVERVIEW_PILL_H).coerceAtLeast(m.top)
 
-    /** 右下高德 logo 保护带（合规保留）。 */
-    const val LOGO_BAND = 24
+    /** SDK 标识与表面边缘的默认留白；标识尺寸未就绪时使用保守估计。 */
+    private const val LOGO_EDGE_MARGIN = 8
+    const val LOGO_FALLBACK_WIDTH = 150
+    const val LOGO_FALLBACK_HEIGHT = 32
 
     // ── 选路浮动面板 ──
 

@@ -78,8 +78,17 @@ object CruiseSession {
     /** 停车态判定（系统 GPS 速度路径的速度归零 + 显示位冻结死区，见 [StandstillGate]）。 */
     private val standstillGate = StandstillGate()
 
-    /** 引擎位置流最近一拍时间（0=从未）：活跃时系统 GPS 让位，防双写交替跳。 */
-    private var lastEngineLocAt = 0L
+    private var fixSource = CruiseFixSource()
+    private var lastPublishedSource: String? = null
+
+    /** 换源立即留痕；普通坐标继续交给 LocFix 节流。 */
+    private fun publishFix(source: String, location: AMapNaviLocation) {
+        if (source != lastPublishedSource) {
+            android.util.Log.i("CruiseSession", "position source: $lastPublishedSource -> $source")
+            lastPublishedSource = source
+        }
+        _location.value = location
+    }
 
     /** 最近一次精定位（gps/fused）时间：活跃期内忽略 network 粗定位 fix。 */
     private var lastFineLocAt = 0L
@@ -97,6 +106,7 @@ object CruiseSession {
         val navi = AMapNavi.getInstance(appContext)
         this.navi = navi
         _active.value = true
+        speedFromGps = !emulator
         attach(navi)
         startedAt = System.currentTimeMillis()
 
@@ -111,7 +121,7 @@ object CruiseSession {
                 PathPlanningStrategy.DRIVING_DEFAULT
             )
         } else {
-            // 真机：引擎 CRUISE 模式（电子眼回调）+ 系统 GPS 驱动位置/箭头/注入引擎。
+            // 真机：引擎 CRUISE 模式负责匹配道路与电子眼；系统 GPS 提供车速及位置兜底。
             // startNavi 异常不得阻断 GPS 注册（否则箭头/统计全无）
             runCatching { navi.startNavi(com.amap.api.navi.enums.NaviType.CRUISE) }
                 .onFailure { android.util.Log.w("CruiseSession", "startNavi(CRUISE) failed", it) }
@@ -119,8 +129,7 @@ object CruiseSession {
             // 引擎位置流/NaviInfo 全哑（真机车速恒 0、地图只剩 1Hz GPS 跳步）
             val gpsStarted = runCatching { navi.startGPS() }.getOrDefault(false)
             android.util.Log.i("CruiseSession", "startNavi(CRUISE) startGPS returned=$gpsStarted")
-            speedFromGps = true
-            registerGpsStats(appContext, navi)
+            registerGpsStats(appContext)
         }
 
         statsScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).also {
@@ -163,37 +172,43 @@ object CruiseSession {
     }
 
     /**
-     * 真机路径：系统多 provider（GPS/网络/FUSED）发布位置并注入引擎。仲裁规则：
+     * 真机路径：系统多 provider（GPS/网络/FUSED）提供车速和备用位置。仲裁规则：
      * - network 粗定位仅在精定位停更 [COARSE_LOC_BACKOFF_MS] 后兜底（交错写入会大跳）；
-     * - 引擎位置流活跃时系统 GPS 只更新速度、位置让位；引擎停更 [ENGINE_LOC_STALE_MS]
-     *   才兜底 `_location`（防双写交替跳变）；
+     * - 引擎位置流活跃时系统 GPS 只更新速度、位置让位；引擎停更才兜底 `_location`；
+     *   引擎恢复需连续送点才切回（见 [CruiseFixSource]）；
      * - 速度：AA 车机车速表（[com.amapilot.auto.CarSensorRelay]）优先（start 内独立
      *   collector 写入），车源活跃时本监听器的系统 GPS speed 让位；断供回落系统 GPS。
      */
-    private fun registerGpsStats(appContext: Context, navi: AMapNavi) {
+    private fun registerGpsStats(appContext: Context) {
         locationManager =
             appContext.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
+        val source = fixSource
+        var lastSystemFixNs = Long.MIN_VALUE
         val listener = android.location.LocationListener { location ->
-            val now = System.currentTimeMillis()
+            if (fixSource !== source || gpsInjector == null) return@LocationListener
+            val fixNs = location.elapsedRealtimeNanos
+            if (fixNs <= lastSystemFixNs) return@LocationListener
+            val now = android.os.SystemClock.elapsedRealtime()
+            val fresh = android.os.SystemClock.elapsedRealtimeNanos() - fixNs < SPEED_FRESH_NS
             val fine = location.provider == android.location.LocationManager.GPS_PROVIDER ||
                 location.provider == FUSED_PROVIDER
             if (fine) {
-                lastFineLocAt = now
+                if (fresh) lastFineLocAt = now
             } else if (lastFineLocAt != 0L && now - lastFineLocAt < COARSE_LOC_BACKOFF_MS) {
                 // 精定位活跃：忽略粗定位 fix（大跳变来源）
                 return@LocationListener
             }
+            lastSystemFixNs = fixNs
             // 速度（真机）：车速表优先（CarSensorRelay 独立 collector 在写）——车源
             // 活跃时这里让位；系统 GPS speed 兜底（m/s→km/h 单位确定）。CRUISE 态
             // 引擎 NaviInfo.currentSpeed 不可靠（恒 0）。seed 回放的旧 fix 须过滤
-            val fresh = android.os.SystemClock.elapsedRealtimeNanos() -
-                location.elapsedRealtimeNanos < SPEED_FRESH_NS
+            val hasLiveSpeed = fresh && location.hasSpeed()
             // 停车判定帧（车表速度与 GPS 速度同喂——车表停车归 0 同样可判；
             // 无速度样本的 stale seed 保持上判）
             val carSpeedMps = com.amapilot.auto.CarSensorRelay.speedMps.value
             val gateSpeedKmh = when {
                 carSpeedMps != null -> carSpeedMps * 3.6f
-                fresh -> location.speed * 3.6f
+                hasLiveSpeed -> location.speed * 3.6f
                 else -> Float.NaN
             }
             val stoppedNow = if (gateSpeedKmh.isNaN()) _state.value.standstill
@@ -205,24 +220,21 @@ object CruiseSession {
             // 停车态速度归零（仅 GPS 路径；车表速度由独立 collector 写入）
             val speedKmh: Int? = when {
                 carSpeedMps != null -> null
-                fresh -> if (stoppedNow) 0 else (location.speed * 3.6f).toInt()
+                hasLiveSpeed -> if (stoppedNow) 0 else (location.speed * 3.6f).toInt()
                 else -> null
             }
-            // 引擎位置流活跃：仅更新速度，位置让位（防双写交替跳）
-            if (now - lastEngineLocAt < ENGINE_LOC_STALE_MS) {
-                if (speedKmh != null || stoppedNow != _state.value.standstill) {
-                    _state.value = _state.value.copy(
-                        speedKmh = speedKmh ?: _state.value.speedKmh,
-                        standstill = stoppedNow
-                    )
-                }
-                return@LocationListener
+            if (speedKmh != null || stoppedNow != _state.value.standstill) {
+                _state.value = _state.value.copy(
+                    speedKmh = speedKmh ?: _state.value.speedKmh,
+                    standstill = stoppedNow
+                )
             }
+            if (!fixSource.acceptSystem(now)) return@LocationListener
             // 系统 GPS 为 WGS84，地图/引擎均按 GCJ-02 消费：统一转换
             val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
                 location.latitude, location.longitude
             )
-            _location.value = com.amap.api.navi.model.AMapNaviLocation().apply {
+            publishFix("sys", AMapNaviLocation().apply {
                 coord = com.amap.api.navi.model.NaviLatLng(gcj.lat, gcj.lng)
                 this.speed = location.speed
                 // 携带 GPS 航向，否则两路位置交替时箭头方向跳变。**仅行驶中同步**
@@ -231,32 +243,17 @@ object CruiseSession {
                     this.bearing = location.bearing
                     this.roadBearing = location.bearing
                 }
-            }
-            // 诊断：巡航系统 GPS 兜底写入方（引擎停更 >3s 才走到这里）
+            })
+            // 诊断：巡航系统 GPS 兜底写入方
             com.amapilot.map.FixLog.log(
                 "sys", gcj.lat, gcj.lng,
                 "provider=${location.provider} fresh=$fresh"
             )
-            _state.value = if (speedKmh != null || stoppedNow != _state.value.standstill) {
-                _state.value.copy(
-                    speedKmh = speedKmh ?: _state.value.speedKmh,
-                    standstill = stoppedNow
-                )
-            } else {
-                _state.value
-            }
-            val injected = android.location.Location(location).apply {
-                latitude = gcj.lat
-                longitude = gcj.lng
-            }
-            try {
-                navi.setExtraGPSData(0, injected)
-            } catch (_: Exception) {
-            }
         }
         // seed=true：回放 lastKnown 让箭头/相机秒出（旧 fix 的过期速度已被过滤）
-        if (com.amapilot.map.SystemLocations.request(appContext, listener, seed = true)) {
-            gpsInjector = listener
+        gpsInjector = listener
+        if (!com.amapilot.map.SystemLocations.request(appContext, listener, seed = true)) {
+            gpsInjector = null
         }
     }
 
@@ -276,7 +273,8 @@ object CruiseSession {
         locationManager = null
         pendingEmulator = false
         speedFromGps = false
-        lastEngineLocAt = 0L
+        fixSource = CruiseFixSource()
+        lastPublishedSource = null
         lastFineLocAt = 0L
         limitAnchor = null
         standstillGate.reset()
@@ -343,15 +341,11 @@ object CruiseSession {
             }
 
             override fun onLocationChange(location: AMapNaviLocation?) {
-                location ?: return
-                // 引擎平滑（路匹配）位置流活跃标记：系统 GPS 据此让位 _location
-                lastEngineLocAt = System.currentTimeMillis()
-                _location.value = location
-                // 诊断：巡航引擎写入方；与 sys 交错即仲裁翻转现场（含停车回跳）
-                location.coord?.let { c ->
-                    com.amapilot.map.FixLog.log(
-                        "engine", c.latitude, c.longitude, "spd=${location.speed}"
-                    )
+                val fix = location ?: return
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                    handleEngineFix(this, fix)
+                } else {
+                    locationHandler.post { handleEngineFix(this, fix) }
                 }
             }
 
@@ -372,6 +366,17 @@ object CruiseSession {
         naviListener = simple
         navi.addAimlessModeListener(aimless)
         navi.addAMapNaviListener(simple)
+    }
+
+    private val locationHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    /** 跟系统定位回调在同一线程仲裁，丢弃上个巡航会话的在途回调。 */
+    private fun handleEngineFix(listener: SimpleNaviListener, fix: AMapNaviLocation) {
+        if (naviListener !== listener) return
+        val coord = fix.coord ?: return
+        if (speedFromGps && !fixSource.acceptEngine(android.os.SystemClock.elapsedRealtime())) return
+        publishFix("engine", fix)
+        com.amapilot.map.FixLog.log("engine", coord.latitude, coord.longitude, "spd=${fix.speed}")
     }
 
     private fun updateCameras(cameras: Array<AMapNaviTrafficFacilityInfo>?) {
@@ -410,9 +415,6 @@ object CruiseSession {
             _state.value = _state.value.copy(limitKmh = 0)
         }
     }
-
-    /** 引擎位置流停更判定（毫秒）：超过即由系统 GPS 兜底驱动 `_location`。 */
-    private const val ENGINE_LOC_STALE_MS = 3000L
 
     /** 粗定位（network）让位窗口（毫秒）：精定位停更超过此时长才采纳。 */
     private const val COARSE_LOC_BACKOFF_MS = 15000L

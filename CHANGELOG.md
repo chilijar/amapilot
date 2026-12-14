@@ -7,6 +7,32 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.29.0] - 2026-12-14
+
+### Changed
+
+- Phone navigation and cruise keep the vehicle marker anchored in the visible
+  map area as the camera zooms. Follow, recenter and overview transitions are
+  coordinated to avoid competing camera animations.
+- Android Auto uses a simpler driving map, scales lane guidance to the available
+  width, and keeps the speed badge clear of the map attribution. Guidance and
+  visibility transitions are less pronounced.
+- Added timing logs for instrument cluster startup and surface reattachment.
+
+### Fixed
+
+- Android Auto cruise follows received fixes without straight-line prediction
+  between them, reducing forward/backward jumps and drift on bends. The app
+  prefers AMap's cruise position and waits for stable updates before switching
+  back from system GPS.
+- After a confirmed stop, Android Auto cruise holds the displayed position and
+  heading. Brief low-speed readings no longer pull the camera into parked zoom.
+
+### Still to check on a real car
+
+- Cruise position and heading during stop-and-go driving, and road matching on
+  bends, parallel roads and stacked expressways.
+
 ## [0.28.0] - 2026-12-12
 
 ### Added

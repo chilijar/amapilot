@@ -44,6 +44,10 @@ object MapHolder {
         mapView.scaleY = 1f
         mapView.map.apply {
             clear()
+            showBuildings(true)
+            if (mapView.width > 0 && mapView.height > 0) {
+                setPointToCenter(mapView.width / 2, mapView.height / 2)
+            }
             setOnMapTouchListener(null)
             setOnMyLocationChangeListener(null)
         }

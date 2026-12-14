@@ -9,3 +9,12 @@ package com.amapilot.navigation
  * 是用户主动进入的形态，不参与超时。
  */
 const val USER_CAM_IDLE_MS = 30_000L
+
+/** 车位在顶部卡片和底栏之间的 70% 处；测量未到或极端矮窗口时使用全屏比例。 */
+internal fun phoneFollowAnchorY(height: Int, cardBottom: Int, barTop: Int): Int {
+    if (height <= 0) return 0
+    val top = cardBottom.coerceIn(0, height)
+    val bottom = if (barTop > 0) barTop.coerceAtMost(height) else height
+    return if (bottom - top >= height / 5) top + ((bottom - top) * 0.70f).toInt()
+    else (height * 0.70f).toInt()
+}

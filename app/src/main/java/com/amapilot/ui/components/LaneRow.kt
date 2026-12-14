@@ -2,8 +2,8 @@ package com.amapilot.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,7 +29,7 @@ import com.amapilot.navigation.resolveLaneHighlight
 import com.amapilot.ui.theme.GmIcons
 
 /**
- * 共用车道行（手机 TBT / 车机 CarTurnCard 单一实现）：满宽 SpaceEvenly 居中分布 +
+ * 共用车道行（手机 TBT / 车机 CarTurnCard 单一实现）：等宽车道单元居中分布 +
  * 车道间竖分隔线 + 单元格。判定逻辑全部来自
  * [com.amapilot.navigation.LaneDirections]，改一次两侧同步。
  * 两侧只差色板与尺寸（手机 30dp/54dp + 顶分割线，车机 26dp/46dp 紧凑无分割线）；
@@ -53,6 +53,7 @@ fun LaneRow(
     topDividerColor: Color? = null,
     modifier: Modifier = Modifier,
 ) {
+    if (lanes.isEmpty()) return
     val highlight = resolveLaneHighlight(
         lanes.map { it.actions }, active, lanes.map { it.recommended },
         linksToManeuver, stepRemainMeters, linkRemainMeters
@@ -66,27 +67,30 @@ fun LaneRow(
                 .background(topDividerColor)
         )
     }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
+    BoxWithConstraints(
+        modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = verticalPadding)
     ) {
-        lanes.forEachIndexed { index, lane ->
-            if (index > 0) LaneRowSeparator(separatorColor, separatorHeight)
-            LaneRowCell(
-                lane, highlight.laneDirs.getOrElse(index) { emptySet() },
-                slight, iconSize, accent, inactive
-            )
+        val separatorWidth = minOf(2.dp, maxWidth / (lanes.size * 4))
+        val cellWidth = (maxWidth - separatorWidth * (lanes.size - 1)) / lanes.size
+        val fittedIconSize = minOf(iconSize, cellWidth)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            lanes.forEachIndexed { index, lane ->
+                if (index > 0) LaneRowSeparator(separatorColor, separatorHeight, separatorWidth)
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    LaneRowCell(
+                        lane, highlight.laneDirs.getOrElse(index) { emptySet() },
+                        slight, fittedIconSize, accent, inactive
+                    )
+                }
+            }
         }
     }
 }
 
 /** 车道分隔线（竖向车道线）；[dashed] 支持虚/实（SDK 未暴露每分隔线样式，默认实线）。 */
 @Composable
-private fun LaneRowSeparator(color: Color, height: Dp, dashed: Boolean = false) {
-    Canvas(modifier = Modifier.size(width = 2.dp, height = height)) {
+private fun LaneRowSeparator(color: Color, height: Dp, width: Dp, dashed: Boolean = false) {
+    Canvas(modifier = Modifier.size(width = width, height = height)) {
         val pathEffect = if (dashed) {
             PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
         } else {

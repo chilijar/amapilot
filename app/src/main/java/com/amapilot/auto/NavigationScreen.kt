@@ -136,6 +136,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
         private var smoothLng = 0.0
         private var smoothValid = false
         private var lastFrameMs = 0L
+        private var cruiseCameraSpeedKmh: Float? = null
 
         // 沿路线外推状态：路线引用变化时重建几何；偏线/无路线回退直线外推
         private var lastRoutePts: List<com.amap.api.maps.model.LatLng>? = null
@@ -151,6 +152,13 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                 overview != lastOverview || camMode != lastCamMode
             ) {
                 val prevNavi = lastNavi
+                if (navi != lastNavi || cruise != lastCruise) {
+                    anchorElapsedMs = 0L
+                    lastFixSeenMs = 0L
+                    fixSpeedEmaMs = 0f
+                    smoothValid = false
+                    cruiseCameraSpeedKmh = null
+                }
                 lastNavi = navi
                 lastCruise = cruise
                 lastOverview = overview
@@ -193,7 +201,10 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                 }
                 // 航向：引擎路匹配航向优先；GPS 航向仅行驶中可信（静止时漂移/归 0），
                 // 传 0 = Presentation 层 sticky 保持最近解算航向
+                val freeCruise = cruise && !navi
+                val holdCruiseHeading = freeCruise && (stopped || speedKmh <= 5f)
                 val bearing = when {
+                    holdCruiseHeading -> 0f
                     loc.roadBearing in 0.1f..359.9f -> loc.roadBearing
                     speedKmh > 5f && loc.bearing in 0.1f..359.9f -> loc.bearing
                     else -> 0f
@@ -230,7 +241,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                     anchorElapsedMs = nowMs
                 }
                 val ageMs = (nowMs - anchorElapsedMs).coerceIn(0L, DR_AGE_CAP_MS)
-                val stateMs = speedKmh / 3.6f
+                val stateMs = if (stopped) 0f else speedKmh / 3.6f
                 // 位移速度 2s 内有效：fix 断流期回退状态速度（锚龄帽已限外推时长）
                 val fixCapMs = if (fixSpeedEmaMs > 0f && nowMs - lastFixSeenMs < 2_000L) {
                     fixSpeedEmaMs * 1.25f + 1f
@@ -247,8 +258,9 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                 }
                 var frameLat = coord.latitude
                 var frameLng = coord.longitude
-                var frameSrc = "hold"
-                if (bearing in 0.1f..359.9f && vMs > 1f) {
+                var frameSrc = if (freeCruise && !stopped) "cruise-fix" else "hold"
+                // 巡航没有路线几何；沿航向外推会离开弯道并在下一拍拉回。
+                if (navi && bearing in 0.1f..359.9f && vMs > 1f) {
                     val aheadM = vMs * (ageMs / 1000f)
                     // 沿路线外推：投影 → 弧长前推 → 插值坐标（弯道不切角；
                     // 无路线/偏线回退直线外推）
@@ -290,6 +302,8 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                     val errM = kotlin.math.hypot(eLat, eLng)
                     smoothErrM = errM
                     when {
+                        // 巡航停车由会话的轮速/GPS 闸门确认；退出停车态才允许位置移动。
+                        freeCruise && stopped -> Unit
                         errM > DR_SMOOTH_SNAP_M -> {
                             smoothLat = frameLat
                             smoothLng = frameLng
@@ -314,8 +328,17 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                         "age=${ageMs}ms err=${"%.1f".format(smoothErrM)}m" +
                         (if (stopped) " stop" else "")
                 )
+                // 离开行驶速度区间但尚未确认停车时，不让瞬时零速反复推拉镜头。
+                val cameraSpeedKmh = when {
+                    !freeCruise -> speedKmh
+                    stopped -> 0f
+                    speedKmh > 5f -> speedKmh
+                    else -> cruiseCameraSpeedKmh ?: speedKmh
+                }
+                if (freeCruise) cruiseCameraSpeedKmh = cameraSpeedKmh
                 CarMapControl.moveCamera(
-                    smoothLat, smoothLng, bearing, speedKmh, maneuverRemain
+                    smoothLat, smoothLng, bearing, cameraSpeedKmh,
+                    maneuverRemain, holdHeading = holdCruiseHeading
                 )
             }
             // 重注册（幂等）：**仅在尚未收到 Surface 时**每 10s 重试——注册会触发

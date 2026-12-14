@@ -51,9 +51,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -65,7 +70,9 @@ import com.amap.api.maps.MapView
 import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.MyLocationStyle
 import com.amap.api.maps.model.PolylineOptions
-import com.amapilot.map.animateCameraTo
+import com.amapilot.map.PhoneMapCamera
+import com.amapilot.ui.components.NavigationLaneVisibility
+import com.amapilot.ui.components.NavigationManeuverIcon
 import com.amapilot.ui.components.SpeedRing
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -132,8 +139,8 @@ fun TbtScreen(
 
     LaunchedEffect(isNight) {
         mapView.map.setMapType(
-            if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NIGHT
-            else com.amap.api.maps.AMap.MAP_TYPE_NORMAL
+            if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
+            else com.amap.api.maps.AMap.MAP_TYPE_NAVI
         )
     }
 
@@ -165,12 +172,12 @@ fun TbtScreen(
         var followPaused by remember { androidx.compose.runtime.mutableStateOf(false) }
         // 最近一次地图手势时刻：拖偏/缩放后闲置满 [USER_CAM_IDLE_MS] 自动恢复跟随
         var lastTouchMs by remember { androidx.compose.runtime.mutableStateOf(0L) }
-        var lastCamera by remember {
-            androidx.compose.runtime.mutableStateOf<com.amap.api.maps.model.CameraPosition?>(null)
-        }
-        var lastTickLat by remember { androidx.compose.runtime.mutableStateOf(0.0) }
-        var lastTickLng by remember { androidx.compose.runtime.mutableStateOf(0.0) }
-        var lastTickBearing by remember { androidx.compose.runtime.mutableStateOf(0f) }
+        val camera = remember(mapView) { PhoneMapCamera(mapView.map) }
+        var lastPosition by remember { androidx.compose.runtime.mutableStateOf<LatLng?>(null) }
+        var lastBearing by remember { androidx.compose.runtime.mutableStateOf(0f) }
+        var viewport by remember { androidx.compose.runtime.mutableStateOf(IntSize.Zero) }
+        var cardBottom by remember { androidx.compose.runtime.mutableStateOf(0) }
+        var barTop by remember { androidx.compose.runtime.mutableStateOf(0) }
         // 跟随态自适应 zoom（与车机单一来源 [AutoZoom]；初值 = 常规上限档）
         var followZoom by remember {
             androidx.compose.runtime.mutableStateOf(com.amapilot.navigation.AutoZoom.MAX)
@@ -181,14 +188,20 @@ fun TbtScreen(
         val previewStep = previewIndex?.let { steps.getOrNull(it) }
         val previewActive by androidx.compose.runtime.rememberUpdatedState(previewStep != null)
         var showSteps by remember { androidx.compose.runtime.mutableStateOf(false) }
-        androidx.compose.runtime.LaunchedEffect(previewIndex) {
-            val i = previewIndex ?: return@LaunchedEffect
-            val s = steps.getOrNull(i) ?: return@LaunchedEffect
+        LaunchedEffect(viewport, cardBottom, barTop, cameraMode, previewActive) {
+            if (viewport.width <= 0 || viewport.height <= 0) return@LaunchedEffect
+            val y = if (cameraMode == TbtCameraMode.FOLLOW && !previewActive) {
+                phoneFollowAnchorY(viewport.height, cardBottom, barTop)
+            } else {
+                viewport.height / 2
+            }
+            mapView.map.setPointToCenter(viewport.width / 2, y)
+        }
+        LaunchedEffect(previewStep) {
+            val step = previewStep ?: return@LaunchedEffect
             followPaused = true
-            mapView.map.animateCameraTo(
-                com.amap.api.maps.CameraUpdateFactory.newLatLngZoom(
-                    com.amap.api.maps.model.LatLng(s.lat, s.lng), 17f
-                ),
+            camera.animate(
+                com.amap.api.maps.CameraUpdateFactory.newLatLngZoom(LatLng(step.lat, step.lng), 17f),
                 400
             )
         }
@@ -196,11 +209,13 @@ fun TbtScreen(
             factory = {
                 com.amapilot.map.MapHolder.reset(mapView).map.apply {
                     uiSettings.isZoomControlsEnabled = false
+                    showBuildings(false)
                     isTrafficEnabled = true
                     // 拖动地图：暂停当前态的相机跟随（箭头仍随定位更新）；
                     // 手势续期——闲置满 USER_CAM_IDLE_MS 自动恢复跟随（回中钮随时回正）
                     setOnMapTouchListener { event ->
                         if (event.action == android.view.MotionEvent.ACTION_MOVE) {
+                            camera.cancel()
                             followPaused = true
                             lastTouchMs = android.os.SystemClock.elapsedRealtime()
                         }
@@ -218,30 +233,55 @@ fun TbtScreen(
                 }
                 mapView
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().onSizeChanged { viewport = it }
         )
         var arrowMarker by remember { androidx.compose.runtime.mutableStateOf<com.amap.api.maps.model.Marker?>(null) }
         val arrowIcon = remember { arrowDescriptor(context) }
         var stepMarker by remember { androidx.compose.runtime.mutableStateOf<com.amap.api.maps.model.Marker?>(null) }
         val stepDotIcon = remember { com.amapilot.navigation.stepDotDescriptor() }
-        // 各态相机按最近一拍定位即时构建（切态/回正不等下一拍 GPS）
-        fun followCamera(): com.amap.api.maps.model.CameraPosition? {
-            if (lastTickLat == 0.0) return lastCamera
-            val rad = Math.toRadians(lastTickBearing.toDouble())
-            val aheadLat = lastTickLat + TBT_OFFSET_LAT * kotlin.math.cos(rad)
-            val aheadLng = lastTickLng +
-                TBT_OFFSET_LAT / kotlin.math.cos(Math.toRadians(lastTickLat)) *
-                kotlin.math.sin(rad)
-            return com.amap.api.maps.model.CameraPosition(
-                com.amap.api.maps.model.LatLng(aheadLat, aheadLng), 16f, 55f, lastTickBearing
-            )
+        // 把车位作为相机目标，交给引擎投影到可见地图区的锚点；缩放不改变锚点。
+        fun followCamera(): com.amap.api.maps.model.CameraPosition? = lastPosition?.let { position ->
+            if (cameraMode == TbtCameraMode.NORTH) {
+                com.amap.api.maps.model.CameraPosition(position, 16f, 0f, 0f)
+            } else {
+                com.amap.api.maps.model.CameraPosition(position, followZoom, 55f, lastBearing)
+            }
         }
 
-        fun northCamera(): com.amap.api.maps.model.CameraPosition? =
-            if (lastTickLat == 0.0) null
-            else com.amap.api.maps.model.CameraPosition(
-                com.amap.api.maps.model.LatLng(lastTickLat, lastTickLng), 16f, 0f, 0f
-            )
+        fun recenter() {
+            followPaused = false
+            followCamera()?.let {
+                camera.animate(com.amap.api.maps.CameraUpdateFactory.newCameraPosition(it), RECENTER_ANIM_MS)
+            }
+        }
+
+        LaunchedEffect(followPaused, lastTouchMs, cameraMode, previewActive) {
+            if (followPaused && !previewActive && cameraMode != TbtCameraMode.OVERVIEW) {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - lastTouchMs
+                kotlinx.coroutines.delay((USER_CAM_IDLE_MS - elapsed).coerceAtLeast(0L))
+                recenter()
+            }
+        }
+
+        fun orientArrow(cameraBearing: Float) {
+            arrowMarker?.rotateAngle = (cameraBearing - lastBearing + 360f) % 360f
+        }
+
+        DisposableEffect(mapView) {
+            val listener = object : com.amap.api.maps.AMap.OnCameraChangeListener {
+                override fun onCameraChange(position: com.amap.api.maps.model.CameraPosition) {
+                    orientArrow(position.bearing)
+                }
+                override fun onCameraChangeFinish(position: com.amap.api.maps.model.CameraPosition) {
+                    orientArrow(position.bearing)
+                }
+            }
+            mapView.map.addOnCameraChangeListener(listener)
+            onDispose {
+                mapView.map.removeOnCameraChangeListener(listener)
+                camera.cancel()
+            }
+        }
 
         fun fitOverviewCamera() {
             val pts = NaviSession.routePoints.value ?: return
@@ -251,7 +291,7 @@ fun TbtScreen(
             mapView.map.moveCamera(com.amap.api.maps.CameraUpdateFactory.changeBearing(0f))
             val b = com.amap.api.maps.model.LatLngBounds.builder()
             pts.forEach { b.include(it) }
-            mapView.map.animateCameraTo(
+            camera.animate(
                 com.amap.api.maps.CameraUpdateFactory.newLatLngBounds(
                     b.build(), TBT_OVERVIEW_PAD
                 ),
@@ -263,40 +303,23 @@ fun TbtScreen(
             // 速度档位状态机（dive 分级确认，与车机同源；本屏独立实例）
             val gearBox = com.amapilot.navigation.AutoZoom.GearBox()
             // 停车冻结锚点（与车机 ticker 死区同语义）：fix 游走 ≤12m 不驱动箭头/相机
-            var holdLat = 0.0
-            var holdLng = 0.0
+            var stopPosition: LatLng? = null
             NaviSession.location.collect { loc ->
                 val l = loc ?: return@collect
-                val lat = l.coord?.latitude ?: return@collect
-                val lng = l.coord?.longitude ?: return@collect
+                val coord = l.coord ?: return@collect
+                val fix = LatLng(coord.latitude, coord.longitude)
+                val st = NaviSession.state.value
+                // 停车只冻结车位和航向；机动距离与镜头缩放仍可更新。
+                val held = stopPosition
+                val frozen = st.standstill && held != null &&
+                    com.amap.api.maps.AMapUtils.calculateLineDistance(held, fix) <= 12f
+                val position = if (frozen && held != null) held else fix
+                stopPosition = position.takeIf { st.standstill }
                 val bearing = when {
+                    frozen -> lastBearing
                     l.roadBearing in 0.1f..359.9f -> l.roadBearing
                     l.bearing in 0.1f..359.9f -> l.bearing
-                    else -> 0f
-                }
-                // 自适应缩放（与车机同源 AutoZoom）：速度曲线 + 高速档位下探 + 临近机动按接近时间拉近
-                val st = NaviSession.state.value
-                // 拖偏/缩放后闲置超时 → 自动恢复跟随（回中钮随时回正；全览与步骤
-                // 预览是显式形态不超时）。与车机 resumeFollowIfIdle 同语义、同窗口
-                if (followPaused && previewStep == null &&
-                    cameraMode != TbtCameraMode.OVERVIEW &&
-                    android.os.SystemClock.elapsedRealtime() - lastTouchMs > USER_CAM_IDLE_MS
-                ) {
-                    followPaused = false
-                }
-                // 停车态：速度已归零（session 判定），fix 游走死区内冻结；超出 = 真位移
-                if (st.standstill) {
-                    val dLat = (lat - holdLat) * 111_320.0
-                    val dLng = (lng - holdLng) * 111_320.0 *
-                        kotlin.math.cos(Math.toRadians(lat))
-                    if (holdLat != 0.0 && kotlin.math.hypot(dLat, dLng) <= 12.0) {
-                        return@collect
-                    }
-                    holdLat = lat
-                    holdLng = lng
-                } else {
-                    holdLat = 0.0
-                    holdLng = 0.0
+                    else -> lastBearing
                 }
                 val gear = gearBox.update(
                     st.speedKmh.toFloat(), android.os.SystemClock.elapsedRealtime()
@@ -308,58 +331,27 @@ fun TbtScreen(
                         com.amapilot.navigation.AutoZoom.GEAR_DIVE[gear]
                     )
                 )
-                lastTickLat = lat
-                lastTickLng = lng
-                lastTickBearing = bearing
-                val position = com.amap.api.maps.model.LatLng(lat, lng)
-                // FOLLOW = 3D 前推；其余 = 2D 正北居中（OVERVIEW 取景由切态动作发起）
-                val cameraPosition = when (cameraMode) {
-                    TbtCameraMode.FOLLOW -> {
-                        val rad = Math.toRadians(bearing.toDouble())
-                        val aheadLat = lat + TBT_OFFSET_LAT * kotlin.math.cos(rad)
-                        val aheadLng = lng +
-                            TBT_OFFSET_LAT / kotlin.math.cos(Math.toRadians(lat)) *
-                            kotlin.math.sin(rad)
-                        com.amap.api.maps.model.CameraPosition(
-                            com.amap.api.maps.model.LatLng(aheadLat, aheadLng),
-                            followZoom, 55f, bearing
-                        )
-                    }
-                    else -> com.amap.api.maps.model.CameraPosition(position, 16f, 0f, 0f)
-                }
-                lastCamera = cameraPosition
-                val m = arrowMarker
-                if (m == null) {
+                lastPosition = position
+                lastBearing = bearing
+                val firstFix = arrowMarker == null
+                if (firstFix) {
                     arrowMarker = mapView.map.addMarker(
                         com.amap.api.maps.model.MarkerOptions()
                             .position(position)
                             .icon(arrowIcon)
                             .anchor(0.5f, 0.5f)
-                            .rotateAngle(0f)
+                            .setFlat(false)
                             .visible(!previewActive)
                     )
-                    android.util.Log.d(
-                        "TbtOverlay", "arrow added map=${System.identityHashCode(mapView.map)} visible=${!previewActive}"
-                    )
-                    mapView.map.animateCameraTo(
-                        com.amap.api.maps.CameraUpdateFactory.newCameraPosition(cameraPosition),
-                        NAV_ENTRY_ANIM_MS
-                    )
                 } else {
-                    m.position = position
-                    m.isVisible = !previewActive
-                    // FOLLOW：箭头恒指屏上；其余态屏幕恒正北 → 箭头按真实航向旋转。
-                    // rotateAngle 对非 flat marker 是逆时针角，与顺时针 bearing 反号 → 取负
-                    m.rotateAngle = if (cameraMode == TbtCameraMode.FOLLOW) {
-                        0f
-                    } else {
-                        (360f - bearing % 360f) % 360f
-                    }
-                    if (cameraMode != TbtCameraMode.OVERVIEW && !followPaused && !previewActive) {
-                        mapView.map.moveCamera(
-                            com.amap.api.maps.CameraUpdateFactory.newCameraPosition(cameraPosition)
-                        )
-                    }
+                    arrowMarker?.position = position
+                }
+                orientArrow(mapView.map.cameraPosition.bearing)
+                if (cameraMode != TbtCameraMode.OVERVIEW && !followPaused && !previewActive) {
+                    val target = followCamera() ?: return@collect
+                    val update = com.amap.api.maps.CameraUpdateFactory.newCameraPosition(target)
+                    if (firstFix) camera.animate(update, NAV_ENTRY_ANIM_MS)
+                    else camera.moveFollowing(update)
                 }
             }
         }
@@ -454,6 +446,7 @@ fun TbtScreen(
             ),
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .onGloballyPositioned { cardBottom = it.boundsInParent().bottom.toInt() }
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
@@ -523,6 +516,7 @@ fun TbtScreen(
             ),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .onGloballyPositioned { barTop = it.boundsInParent().top.toInt() }
                 .fillMaxWidth()
         ) {
             if (previewStep != null) {
@@ -537,25 +531,8 @@ fun TbtScreen(
                     },
                     onExit = {
                         previewIndex = null
-                        // 按当前相机态恢复取景（FOLLOW/NORTH 回跟随位，OVERVIEW 重全览）
-                        followPaused = false
-                        when (cameraMode) {
-                            TbtCameraMode.OVERVIEW -> fitOverviewCamera()
-                            TbtCameraMode.NORTH ->
-                                northCamera()?.let {
-                                    mapView.map.animateCameraTo(
-                                        com.amap.api.maps.CameraUpdateFactory.newCameraPosition(it),
-                                        RECENTER_ANIM_MS
-                                    )
-                                }
-                            TbtCameraMode.FOLLOW ->
-                                followCamera()?.let {
-                                    mapView.map.animateCameraTo(
-                                        com.amap.api.maps.CameraUpdateFactory.newCameraPosition(it),
-                                        RECENTER_ANIM_MS
-                                    )
-                                }
-                        }
+                        if (cameraMode == TbtCameraMode.OVERVIEW) fitOverviewCamera()
+                        else recenter()
                     }
                 )
             } else {
@@ -611,23 +588,10 @@ fun TbtScreen(
                 contentDescription = "视角切换（跟随/北向上/全览）",
                 onClick = {
                     when {
-                        cameraMode == TbtCameraMode.FOLLOW && followPaused -> {
-                            followPaused = false
-                            followCamera()?.let {
-                                mapView.map.animateCameraTo(
-                                    com.amap.api.maps.CameraUpdateFactory.newCameraPosition(it),
-                                    RECENTER_ANIM_MS
-                                )
-                            }
-                        }
+                        cameraMode == TbtCameraMode.FOLLOW && followPaused -> recenter()
                         cameraMode == TbtCameraMode.FOLLOW -> {
                             cameraMode = TbtCameraMode.NORTH
-                            northCamera()?.let {
-                                mapView.map.animateCameraTo(
-                                    com.amap.api.maps.CameraUpdateFactory.newCameraPosition(it),
-                                    RECENTER_ANIM_MS
-                                )
-                            }
+                            recenter()
                         }
                         cameraMode == TbtCameraMode.NORTH -> {
                             cameraMode = TbtCameraMode.OVERVIEW
@@ -635,13 +599,7 @@ fun TbtScreen(
                         }
                         else -> {
                             cameraMode = TbtCameraMode.FOLLOW
-                            followPaused = false
-                            followCamera()?.let {
-                                mapView.map.animateCameraTo(
-                                    com.amap.api.maps.CameraUpdateFactory.newCameraPosition(it),
-                                    RECENTER_ANIM_MS
-                                )
-                            }
+                            recenter()
                         }
                     }
                 }
@@ -668,62 +626,46 @@ private fun TurnCard(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = ManeuverIcons.maneuverIcon(navi.iconType),
-                    contentDescription = null,
-                    tint = ACCENT,
-                    modifier = Modifier.size(56.dp)
-                )
+                NavigationManeuverIcon(navi, ACCENT, Modifier.size(56.dp))
                 Spacer(Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.Bottom) {
+                    // 距离独立占行：长路名或大字号不会把转向动作挤到下一列。
+                    Text(
+                        text = naviDistanceText(navi.maneuverRemainMeters()),
+                        style = MaterialTheme.typography.displaySmall,
+                        color = ACCENT
+                    )
+                    navi.maneuverLine()?.let { line ->
                         Text(
-                            // 停止线口径（MANEUVER_LEAD_M）：引擎机动点 ≈ 路口中心，
-                            // 驾驶语义的转向在停止线——倒计时与用户空间预期一致
-                            text = naviDistanceText(navi.maneuverRemainMeters()),
-                            style = MaterialTheme.typography.displaySmall,
-                            color = ACCENT
+                            text = line,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(Modifier.width(8.dp))
-                        navi.maneuverLine()?.let { line ->
-                            Text(
-                                text = line,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
                     }
                     navi.alongLine()?.let { along ->
                         Text(
                             text = along,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
             // 车道抽屉：距 maneuver 过远不展示；机动点路口但车道组无人能执行机动
             // 方向（窄路借道）时照常显示但全灰（[laneBarMisleadsManeuver]）
-            androidx.compose.animation.AnimatedVisibility(
-                visible = lanes.isNotEmpty() &&
-                    navi.stepRemainMeters <= NaviSession.LANE_PANEL_MAX_METERS,
-                enter = androidx.compose.animation.expandVertically() +
-                    androidx.compose.animation.fadeIn(
-                        androidx.compose.animation.core.tween(com.amapilot.ui.theme.GmMotion.DurationMedium)
-                    ),
-                exit = androidx.compose.animation.shrinkVertically() +
-                    androidx.compose.animation.fadeOut(
-                        androidx.compose.animation.core.tween(com.amapilot.ui.theme.GmMotion.DurationShort)
-                    )
-            ) {
+            NavigationLaneVisibility(navi, lanes) { laneState, visibleLanes ->
                 // 共用车道行（与车机同实现）：主题色 30dp/54dp + 顶部分割线
                 com.amapilot.ui.components.LaneRow(
-                    lanes = lanes,
-                    active = activeLaneDir(navi.iconType),
-                    slight = isSlightManeuver(navi.iconType),
-                    linksToManeuver = navi.linksToManeuver,
-                    stepRemainMeters = navi.stepRemainMeters,
-                    linkRemainMeters = navi.linkRemainMeters,
+                    lanes = visibleLanes,
+                    active = activeLaneDir(laneState.iconType),
+                    slight = isSlightManeuver(laneState.iconType),
+                    linksToManeuver = laneState.linksToManeuver,
+                    stepRemainMeters = laneState.stepRemainMeters,
+                    linkRemainMeters = laneState.linkRemainMeters,
                     iconSize = 30.dp,
                     separatorHeight = 54.dp,
                     accent = ACCENT,
@@ -1348,9 +1290,6 @@ private fun StepTimelineRow(
 /** 主色：主题令牌（浅色=Google Blue 与地图页一致，夜间=Blue300 保证暗底对比度）。 */
 private val ACCENT: Color
     @Composable get() = MaterialTheme.colorScheme.primary
-
-/** 相机前推量（度）：箭头显示在屏幕约 60% 高度处（避开底部时间/路线栏）。 */
-private const val TBT_OFFSET_LAT = 0.003
 
 /** 相机动画时长（毫秒）：进入导航视角飞行 / 回中 / 全览取景。 */
 private const val NAV_ENTRY_ANIM_MS = 600L

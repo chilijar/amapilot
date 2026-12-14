@@ -635,8 +635,11 @@ object CarMapControl {
         speedKmh: Float = 0f,
         /** 距下一机动米数（导航态；巡航省略 = 纯速度曲线）。 */
         maneuverRemainMeters: Float = Float.MAX_VALUE,
+        holdHeading: Boolean = false,
     ) {
-        presentation?.moveCamera(latitude, longitude, bearing, speedKmh, maneuverRemainMeters)
+        presentation?.moveCamera(
+            latitude, longitude, bearing, speedKmh, maneuverRemainMeters, holdHeading = holdHeading
+        )
     }
 
     /** 宿主手势：拖动（拖偏 = 跟随暂停，FOLLOW 态 toggle 变回正语义）。 */
@@ -986,19 +989,41 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         if (!searchExpandedState.value) CarSearchRelay.reset()
     }
 
-    /** 底图昼夜样式跟随（车辆态/系统/设置，见 [CarMapControl.resolveNight]）。
-     *  解析结果同时落 [CarMapControl.resolvedNight]，叠加层卡片配色同源消费。 */
+    private var appliedMapStyle: Pair<Boolean, Boolean>? = null
+    private val logoSize = androidx.compose.runtime.mutableStateOf(
+        androidx.compose.ui.unit.IntSize(CarUiGeometry.LOGO_FALLBACK_WIDTH, CarUiGeometry.LOGO_FALLBACK_HEIGHT)
+    )
+
+    /** 底图按昼夜和驾驶/浏览状态切换；保留道路文字、实时路况和高德标识。 */
     private fun applyMapDayNight() {
         val night = CarMapControl.resolveNight(context)
         CarMapControl.resolvedNight.value = night
+        val map = aMap ?: return
+        val driving = (NaviSession.isActive || com.amapilot.navigation.CruiseSession.isActive) &&
+            CarMapControl.routeSelect.value == null
+        val style = night to driving
+        if (appliedMapStyle == style) return
         runCatching {
-            val map = aMap ?: return
-            map.mapType = if (night) {
-                com.amap.api.maps.AMap.MAP_TYPE_NIGHT
-            } else {
-                com.amap.api.maps.AMap.MAP_TYPE_NORMAL
+            map.mapType = when {
+                driving && night -> com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
+                driving -> com.amap.api.maps.AMap.MAP_TYPE_NAVI
+                night -> com.amap.api.maps.AMap.MAP_TYPE_NIGHT
+                else -> com.amap.api.maps.AMap.MAP_TYPE_NORMAL
             }
+            map.showBuildings(!driving)
+            appliedMapStyle = style
+            updateLogoSize()
         }.onFailure { Log.w(TAG, "applyMapDayNight failed", it) }
+    }
+
+    /** 标识尺寸是引擎像素，按 MapView 缩放和 VD 密度换成叠加层 dp。 */
+    private fun updateLogoSize() {
+        val size = aMap?.uiSettings?.logoSize ?: return
+        if (size.x <= 0 || size.y <= 0) return
+        val scale = mapViewScale * 160f / vdDensityDpi
+        logoSize.value = androidx.compose.ui.unit.IntSize(
+            kotlin.math.ceil(size.x * scale).toInt(), kotlin.math.ceil(size.y * scale).toInt()
+        )
     }
 
     /** 气泡栏行数据：收藏（家/公司/普通）+ 手机输入的结果。 */
@@ -1137,6 +1162,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             }
         })
         map.setOnMapLoadedListener {
+            updateLogoSize()
             mapLoaded = true
             Log.i(TAG, "AMap engine loaded (car display)")
             // 取景中心对齐可见区（副窗口态下不是表面中心）
@@ -1239,6 +1265,9 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
                 moveCamera(loc.latitude, loc.longitude, loc.bearing)
             }
         }
+        scope.launch { NaviSession.activeFlow.collect { applyMapDayNight() } }
+        scope.launch { com.amapilot.navigation.CruiseSession.activeFlow.collect { applyMapDayNight() } }
+        scope.launch { CarMapControl.routeSelect.collect { applyMapDayNight() } }
         map.moveCamera(CameraUpdateFactory.zoomTo(14.5f))
 
         // MapView 几何缩放（[mapViewScale]）：1/SCALE 尺寸布局 + pivot 0,0 缩放，
@@ -1261,6 +1290,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
                 )
             )
         }
+        updateLogoSize()
         // 叠加层与引擎加载解耦：真机 VD 上 onMapLoaded 可能分钟级才到，门控其上会让
         // 整屏黑到引擎就绪；创建后先挂 overlay（延迟按启动分级），onMapLoaded 路径作
         // 兜底（幂等）
@@ -1287,6 +1317,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
                         // Compose State 读取即订阅：宿主改窗口尺寸自动重排。px→dp
                         // 归一（VD 密度对齐）：几何函数输出 dp 空间，与宿主 chrome 同基准
                         metrics = CarMapControl.metrics.value.scaledBy(160f / vdDensityDpi),
+                        logoSize = logoSize.value,
                     )
                 }
             }
@@ -1594,6 +1625,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         maneuverRemainMeters: Float = Float.MAX_VALUE,
         /** >0 = 用动画过渡到目标取景（尺寸变化时用；常规跟随为 0 = 瞬移）。 */
         smoothMs: Long = 0L,
+        holdHeading: Boolean = false,
     ) {
         // 跳变过滤（全来源）：多 provider 与缓存/网络定位交错会造成 km 级回跳
         // （箭头瞬移 + 航向翻转）；10s 内 >300m 丢弃，连丢 3 次放行真实重定位
@@ -1654,26 +1686,24 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         }
         // 航向目标：bearing（2s 中值滤波去尖峰）→ 位移推算（>15m）→ **保持最近解算
         // 航向**（sticky）。兜底勿用 cam.bearing：北向上/全览态为 0，停车后箭头会甩向正北。
-        bearingHist.addLast(bearing)
-        // 窗口 8 样本 = 2s：更长窗口在持续弯道滞后（出弯甩尾）；仍需 4+ 并发尖峰才被击穿
-        while (bearingHist.size > 8) bearingHist.removeFirst()
-        val valid = bearingHist.filter { it in 0.1f..359.9f }
-        val bearingF = if (valid.isNotEmpty()) {
-            valid.sorted()[valid.size / 2]
+        val wantB = if (holdHeading) {
+            bearingHist.clear()
+            lastHeading
         } else {
-            null
-        }
-        val wantB = if (bearingF != null) {
-            bearingF
-        } else {
+            bearingHist.addLast(bearing)
+            // 8 样本 = 2s；再长会让持续转弯滞后。
+            while (bearingHist.size > 8) bearingHist.removeFirst()
+            val valid = bearingHist.filter { it in 0.1f..359.9f }
             val mLat = (latitude - prevLat) * 111_320.0
             val mLng = (longitude - prevLng) * 111_320.0 *
                 kotlin.math.cos(Math.toRadians(latitude))
-            if (prevLat != 0.0 && kotlin.math.hypot(mLat, mLng) > 15.0) {
-                val brg = Math.toDegrees(kotlin.math.atan2(mLng, mLat)).toFloat()
-                ((brg % 360f) + 360f) % 360f
-            } else {
-                lastHeading
+            when {
+                valid.isNotEmpty() -> medianBearing(valid, lastHeading)
+                prevLat != 0.0 && kotlin.math.hypot(mLat, mLng) > 15.0 -> {
+                    val brg = Math.toDegrees(kotlin.math.atan2(mLng, mLat)).toFloat()
+                    (brg + 360f) % 360f
+                }
+                else -> lastHeading
             }
         }
         lastHeading = wantB
@@ -1702,13 +1732,12 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
                 com.amapilot.navigation.AutoZoom.STEP / 4f
             )
         }
-        // 航向平滑逼近（最短角路径 ≤5°/帧 = 1s 最多 20°）；差 >60° 直接吸附；北向上恒 0
-        var db = (wantB - cam.bearing) % 360f
-        if (db > 180f) db -= 360f
-        if (db < -180f) db += 360f
+        // 巡航没有路线约束，路匹配航向可能翻向邻路；大角度也按最短弧平滑过渡。
+        val db = shortestBearingDelta(cam.bearing, wantB)
+        val cruise = !NaviSession.isActive && com.amapilot.navigation.CruiseSession.isActive
         val b = if (northUp) {
             0f
-        } else if (kotlin.math.abs(db) > 60f) {
+        } else if (!cruise && kotlin.math.abs(db) > 60f) {
             wantB
         } else {
             (cam.bearing + db.coerceIn(-BEARING_STEP, BEARING_STEP) + 360f) % 360f
@@ -1744,19 +1773,27 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         //   仅稳态窗口更新），只吸收 tilt/zoom 交互的一阶残差，稳态零误差且不抖。
         val mAhead = runCatching {
             val proj = a.projection
-            val carPt = proj.toScreenLocation(LatLng(latitude, longitude))
-            val tip = proj.fromScreenLocation(
-                android.graphics.Point(
-                    carPt.x, carPt.y - (aheadPx / mapViewScale).toInt()
+            if (cruise) {
+                // 用当前相机中心量取屏幕下方的地面距离。直接投影新车位时，
+                // 重定位或动画未到位会把离屏坐标带进逆投影，反过来把相机推得更远。
+                val center = proj.toScreenLocation(cam.target)
+                val anchor = proj.fromScreenLocation(
+                    android.graphics.Point(center.x, center.y + (aheadPx / mapViewScale).toInt())
                 )
-            )
-            meterBetween(LatLng(latitude, longitude), tip) *
-                Math.pow(2.0, (zoom - cam.zoom).toDouble())
+                meterBetween(cam.target, anchor) * Math.pow(2.0, (cam.zoom - zoom).toDouble())
+            } else {
+                val pos = LatLng(latitude, longitude)
+                val carPt = proj.toScreenLocation(pos)
+                val tip = proj.fromScreenLocation(
+                    android.graphics.Point(carPt.x, carPt.y - (aheadPx / mapViewScale).toInt())
+                )
+                meterBetween(pos, tip) * Math.pow(2.0, (zoom - cam.zoom).toDouble())
+            }
         }.getOrNull()
         if (mAhead == null || mAhead <= 0.0 || !mAhead.isFinite()) return
         val settledNow = smoothMs <= 0L &&
             android.os.SystemClock.elapsedRealtime() >= viewportSettleUntilMs
-        if (lastCenterY >= 0 && settledNow) {
+        if (!cruise && lastCenterY >= 0 && settledNow) {
             // 比例修正（屏幕系误差 → 相对量）：取景中心过渡窗口内不测——center 仍在
             // 280ms 插值中途，过渡量会被误当成锚点误差
             runCatching {
@@ -1773,7 +1810,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
                 }
             }
         }
-        val offsetDeg = anchorCorr * mAhead / 111_320.0
+        val offsetDeg = (if (cruise) mAhead else anchorCorr * mAhead) / 111_320.0
         val aheadLat = latitude + offsetDeg * kotlin.math.cos(rad)
         val aheadLng = longitude +
             offsetDeg / kotlin.math.cos(Math.toRadians(latitude)) * kotlin.math.sin(rad)
@@ -1797,7 +1834,9 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
         issuedTilt = tilt
         // 跟随态：用引擎实际相机 bearing 解算箭头角（勿用下发目标 b——见 updateArrow
         // KDoc：动画中断/断流时两者脱节，箭头会按“相机已到位”渲染而错向甚至反向）
-        updateArrow(a, latitude, longitude, wantB, cam.bearing)
+        val reanchorCruise = cruise && meterBetween(cam.target, LatLng(aheadLat, aheadLng)) > 300.0
+        if (reanchorCruise) arrowMarker?.position = LatLng(latitude, longitude)
+        updateArrow(a, latitude, longitude, wantB, if (reanchorCruise) b else cam.bearing)
         val update = CameraUpdateFactory.newCameraPosition(
             CameraPosition(LatLng(aheadLat, aheadLng), zoom, tilt, b)
         )
@@ -1809,7 +1848,12 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             nowMs < viewportSettleUntilMs -> CarUiGeometry.RESIZE_ANIM_MS.toLong()
             else -> followAnimMs()
         }
-        a.animateCamera(update, effectiveSmooth, null)
+        if (reanchorCruise) {
+            // 大幅重定位无需追逐旧镜头；箭头与相机在同一拍落到新位置。
+            a.moveCamera(update)
+        } else {
+            a.animateCamera(update, effectiveSmooth, null)
+        }
     }
 
     private var lastTrafficHash = 0
@@ -2511,6 +2555,7 @@ class CarMapPresentation(outerContext: Context, display: android.view.Display) :
             val m = CarMapControl.metrics.value
             if (m.width > 0 && m.height > 0) {
                 mapViewScale = safeMapScale(m.width, m.height)
+                updateLogoSize()
                 mapView?.scaleX = mapViewScale
                 mapView?.scaleY = mapViewScale
                 mapView?.layoutParams = android.widget.FrameLayout.LayoutParams(

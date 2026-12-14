@@ -43,11 +43,11 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amapilot.R
 import com.amapilot.navigation.CruiseState
-import com.amapilot.navigation.ManeuverIcons
 import com.amapilot.navigation.NaviSession
 import com.amapilot.navigation.NaviState
 import com.amapilot.navigation.alongLine
@@ -55,6 +55,8 @@ import com.amapilot.navigation.maneuverLine
 import com.amapilot.navigation.maneuverRemainMeters
 import com.amapilot.navigation.naviDistanceText
 import com.amapilot.navigation.naviDurationText
+import com.amapilot.ui.components.NavigationLaneVisibility
+import com.amapilot.ui.components.NavigationManeuverIcon
 
 /**
  * 车机 UI 叠加层（VirtualDisplay Presentation 内，地图之上）：转向卡 / 复合行程卡 /
@@ -158,6 +160,7 @@ fun CarMapOverlay(
     cruise: CruiseState?,
     lanes: List<NaviSession.LaneCell>,
     metrics: CarScreenMetrics,
+    logoSize: IntSize,
 ) {
     // 选路模式面板（CarMapControl 状态流驱动；展开时隐藏路程卡/按钮行）
     val routeSel by CarMapControl.routeSelect.collectAsState()
@@ -245,7 +248,7 @@ fun CarMapOverlay(
 
         // ── 车速环（展示；导航+巡航统一右下·竖排左侧。选路态隐藏，与卡片一致） ──
         AnimatedVisibility(
-            visible = speedNow != null && routeSel == null && g.speedBadgeFits(m),
+            visible = speedNow != null && routeSel == null && g.speedBadgeFits(m, logoSize.width, logoSize.height),
             enter = fadeIn(androidx.compose.animation.core.tween(220)) + slideInVertically(androidx.compose.animation.core.tween(220)) { it / 4 },
             exit = fadeOut(androidx.compose.animation.core.tween(160)) + slideOutVertically(androidx.compose.animation.core.tween(160)) { it / 4 }
         ) {
@@ -254,7 +257,7 @@ fun CarMapOverlay(
                     speed, limit,
                     modifier = Modifier.offset(
                         x = g.speedBadgeX(m).dp,
-                        y = g.speedBadgeY(m).dp
+                        y = g.speedBadgeY(m, logoSize.width, logoSize.height).dp
                     )
                 )
             }
@@ -504,21 +507,17 @@ private fun CarTurnCard(
     ) {
         Column(Modifier.padding(horizontal = (14 * uiScale).dp, vertical = (10 * uiScale).dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = ManeuverIcons.maneuverIcon(navi.iconType),
-                    contentDescription = null,
-                    tint = CarAccent,
-                    modifier = Modifier.size((46 * uiScale).dp)
-                )
+                NavigationManeuverIcon(navi, CarAccent, Modifier.size((46 * uiScale).dp))
                 Spacer(Modifier.width((10 * uiScale).dp))
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(
                         // 停止线口径（MANEUVER_LEAD_M）：引擎机动点 ≈ 路口中心，
                         // 驾驶语义的转向在停止线——倒计时与用户空间预期一致
                         text = naviDistanceText(navi.maneuverRemainMeters()),
                         color = CarAccent,
                         fontSize = (24 * uiScale).sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                     // 动作+下一路名；两者皆空时整行隐藏（卡片本身已表达导航态）
                     // 字号 24sp = 宿主 title 的 sp 档（多车型约定：非固定 px，按密度
@@ -547,16 +546,14 @@ private fun CarTurnCard(
             }
             // 车道行：距 maneuver 过远不展示（提前推送的匝道车道与路面标线不符）；
             // 车道组无人能执行机动方向（窄路借道）照常显示但全灰。判定同源 LaneDirections
-            if (lanes.isNotEmpty() &&
-                navi.stepRemainMeters <= NaviSession.LANE_PANEL_MAX_METERS
-            ) {
+            NavigationLaneVisibility(navi, lanes) { laneState, visibleLanes ->
                 com.amapilot.ui.components.LaneRow(
-                    lanes = lanes,
-                    active = com.amapilot.navigation.activeLaneDir(navi.iconType),
-                    slight = com.amapilot.navigation.isSlightManeuver(navi.iconType),
-                    linksToManeuver = navi.linksToManeuver,
-                    stepRemainMeters = navi.stepRemainMeters,
-                    linkRemainMeters = navi.linkRemainMeters,
+                    lanes = visibleLanes,
+                    active = com.amapilot.navigation.activeLaneDir(laneState.iconType),
+                    slight = com.amapilot.navigation.isSlightManeuver(laneState.iconType),
+                    linksToManeuver = laneState.linksToManeuver,
+                    stepRemainMeters = laneState.stepRemainMeters,
+                    linkRemainMeters = laneState.linkRemainMeters,
                     iconSize = (26 * uiScale).dp,
                     separatorHeight = (46 * uiScale).dp,
                     accent = CarAccent,
@@ -660,8 +657,9 @@ private fun CarSpeedBadge(speedKmh: Int, limitKmh: Int, modifier: Modifier = Mod
         subTextColor = c.textSecondary,
         speedFontSize = 20.sp,
         unitFontSize = 8.sp,
+        stackLabels = true,
         limitLabel = if (limitKmh > 0) {
-            { Text("限 $limitKmh", color = CarAccent, fontSize = 9.sp) }
+            { Text("限 $limitKmh", color = CarAccent, fontSize = 9.sp, lineHeight = 9.sp) }
         } else null
     )
 }

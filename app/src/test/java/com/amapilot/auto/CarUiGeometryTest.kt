@@ -139,6 +139,15 @@ class CarUiGeometryTest {
     }
 
     @Test
+    fun speedBadgeAvoidsLogoOnlyWhenTheirBoundsOverlap() {
+        assertEquals(304, g.speedBadgeY(ref, logoWidth = 130, logoHeight = 24))
+        assertTrue(g.speedBadgeFits(ref, logoWidth = 130, logoHeight = 24))
+        assertEquals(g.speedBadgeY(hostSplit), g.speedBadgeY(hostSplit, 130, 24))
+        val portraitWithMediaCard = CarScreenMetrics(700, 1190, insetBottom = 208)
+        assertEquals(g.speedBadgeY(portraitWithMediaCard), g.speedBadgeY(portraitWithMediaCard, 130, 24))
+    }
+
+    @Test
     fun speedBadgeSlidesWithRailAndStaysVisibleInSplit() {
         // 副窗口（右侧媒体面板 324px）：随竖排一起左滑（同源锚点），
         // 且仍与左列卡片留隙 → 保持可见

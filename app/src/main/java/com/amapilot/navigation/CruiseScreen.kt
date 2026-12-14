@@ -41,7 +41,7 @@ import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.MapView
 import com.amap.api.maps.model.MyLocationStyle
-import com.amapilot.map.animateCameraTo
+import com.amapilot.map.PhoneMapCamera
 import com.amapilot.ui.components.SpeedRing
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -111,21 +111,38 @@ fun CruiseScreen(
         var lastCamera by remember {
             androidx.compose.runtime.mutableStateOf<CameraPosition?>(null)
         }
+        val camera = remember(mapView) { PhoneMapCamera(mapView.map) }
+        fun recenter() {
+            following = true
+            lastCamera?.let {
+                camera.animate(CameraUpdateFactory.newCameraPosition(it), RECENTER_ANIM_MS)
+            }
+        }
+        LaunchedEffect(following, lastTouchMs) {
+            if (!following) {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - lastTouchMs
+                kotlinx.coroutines.delay((USER_CAM_IDLE_MS - elapsed).coerceAtLeast(0L))
+                recenter()
+            }
+        }
+        DisposableEffect(camera) { onDispose { camera.cancel() } }
         AndroidView(
             factory = {
                 com.amapilot.map.MapHolder.reset(mapView).map.apply {
                     uiSettings.isZoomControlsEnabled = false
+                    showBuildings(false)
                     isTrafficEnabled = true
                     // 拖动地图：暂停跟随（箭头仍随定位更新）；手势续期——闲置满
                     // USER_CAM_IDLE_MS 自动恢复跟随（回中钮随时恢复）
                     setOnMapTouchListener { event ->
                         if (event.action == android.view.MotionEvent.ACTION_MOVE) {
+                            camera.cancel()
                             following = false
                             lastTouchMs = android.os.SystemClock.elapsedRealtime()
                         }
                     }
                     // 预设巡航视野：远距离瞬移防闪跳；近距离保留当前相机，
-                    // 由首个定位的 animateCameraTo 做入场飞行
+                    // 由首个定位的相机动画 做入场飞行
                     com.amapilot.map.SystemLocations.lastKnownGcj(context)?.let { seed ->
                         val cur = mapView.map.cameraPosition?.target
                         if (cur == null || com.amapilot.map.farApart(cur, seed)) {
@@ -196,23 +213,14 @@ fun CruiseScreen(
                             .rotateAngle(0f)
                     )
                     // 进入巡航：从浏览视野平滑飞到巡航视角（后续逐帧跟随用 moveCamera）
-                    mapView.map.animateCameraTo(
+                    if (following) camera.animate(
                         CameraUpdateFactory.newCameraPosition(cameraPosition),
                         CRUISE_ENTRY_ANIM_MS
                     )
                 } else {
                     m.position = position
-                    // 拖偏后闲置超时 → 自动恢复跟随（与 TBT/车机同语义、同窗口）
-                    if (!following &&
-                        android.os.SystemClock.elapsedRealtime() - lastTouchMs > USER_CAM_IDLE_MS
-                    ) {
-                        following = true
-                    }
-                    // 车头朝上：地图随行进方向旋转（无动画直接跟随，避免动画与更新频率竞争）
                     if (following) {
-                        mapView.map.moveCamera(
-                            CameraUpdateFactory.newCameraPosition(cameraPosition)
-                        )
+                        camera.moveFollowing(CameraUpdateFactory.newCameraPosition(cameraPosition))
                     }
                 }
             }
@@ -319,15 +327,7 @@ fun CruiseScreen(
             com.amapilot.ui.components.GmFab(
                 icon = com.amapilot.ui.theme.GmIcons.MyLocation,
                 contentDescription = "回到当前位置",
-                onClick = {
-                    following = true
-                    lastCamera?.let {
-                        mapView.map.animateCameraTo(
-                            CameraUpdateFactory.newCameraPosition(it),
-                            RECENTER_ANIM_MS
-                        )
-                    }
-                }
+                onClick = ::recenter
             )
         }
     }
