@@ -43,7 +43,7 @@ object CarRouteStarter {
                     result = runCatching {
                         val origin = currentLocation(context) ?: return@runCatching null
                         RoutePlanner(context.applicationContext)
-                            .planDriveRoutes(origin, dest, emptyList())
+                            .planDriveRoutes(origin, dest, includeRoads = true)
                     }.getOrNull()
                     if (result == null) {
                         attempt++
@@ -59,18 +59,18 @@ object CarRouteStarter {
                 val rows = routes.mapIndexed { i, r ->
                     RouteSelOption(
                         pathId = r.pathId,
-                        label = "路线${i + 1}",
+                        label = "路线 ${i + 1}",
                         timeText = "${kotlin.math.round(r.durationSeconds / 60.0)} 分钟",
                         distText = com.amapilot.navigation.compactDistanceText(r.lengthMeters),
                         tollText = com.amapilot.navigation.routeTollText(r.tollYuan),
                         lightsText = "红绿灯 ${r.trafficLights}",
                         deltaText = if (i == 0) "推荐" else "",
-                        current = i == 0,
                     )
                 }
                 if (CarMapControl.onOpenRouteSelect != null) {
                     CarMapControl.openPreNavSelect(
-                        rows, dest, routes.associate { it.pathId to it.points }, name
+                        rows, dest, routes.associate { it.pathId to it.points }, name,
+                        routes.associate { it.pathId to it.roads }
                     )
                     Log.i("CarRouteStarter", "pre-nav select: ${rows.size} routes")
                 } else {
@@ -99,12 +99,7 @@ object CarRouteStarter {
         val ctx = appContext ?: return
         val dest = CarMapControl.preNavDest ?: return
         val name = CarMapControl.preNavDestName
-        CarMapControl.preNavSelectMode = false
-        CarMapControl.preNavDest = null
-        CarMapControl.preNavDestName = null
-        CarMapControl.routeSelect.value = null
         Log.i("CarRouteStarter", "commitPreNav pathId=$pathId")
-        // 单击定稿：行点击 = start + 关屏回跟随/转向卡
         NaviSession.start(
             ctx, naviEmulatorMode(ctx), dest, initialPathId = pathId,
             destinationName = name.orEmpty()

@@ -20,7 +20,23 @@ data class PlannedRoute(
     val labels: String = "",
     val trafficLights: Int = 0,
     val tollYuan: Int? = null
-)
+) {
+    /** 供车机选路识别共用道路，随本次算路结果一起保存。 */
+    internal var roads: Map<RouteEdge, RouteRoad> = emptyMap()
+        private set
+
+    internal constructor(
+        pathId: Int,
+        path: com.amap.api.navi.model.AMapNaviPath,
+        includeRoads: Boolean,
+    ) : this(
+        pathId, path.coordList.map { LatLng(it.latitude, it.longitude) },
+        path.allLength, path.allTime, path.labels.orEmpty(), path.trafficLightCount,
+        path.tollCost.takeIf { it >= 0 }
+    ) {
+        if (includeRoads) roads = path.routeRoads()
+    }
+}
 
 /** 路线规划失败（高德错误码）。 */
 class RouteException(val code: Int, message: String) : Exception(message)
@@ -50,7 +66,8 @@ class RoutePlanner(context: Context) {
     suspend fun planDriveRoutes(
         from: LatLng,
         to: LatLng,
-        wayPoints: List<LatLng> = emptyList()
+        wayPoints: List<LatLng> = emptyList(),
+        includeRoads: Boolean = false,
     ): List<PlannedRoute> = suspendCancellableCoroutine { cont ->
         val listener = object : SimpleNaviListener() {
             override fun onCalculateRouteSuccess(ids: IntArray) {
@@ -59,15 +76,7 @@ class RoutePlanner(context: Context) {
                 val routes = navi.naviPaths.entries
                     .sortedBy { it.key }
                     .map { (id, path) ->
-                        PlannedRoute(
-                            pathId = id,
-                            points = path.coordList.map { LatLng(it.latitude, it.longitude) },
-                            lengthMeters = path.allLength,
-                            durationSeconds = path.allTime,
-                            labels = path.labels.orEmpty(),
-                            trafficLights = path.trafficLightCount,
-                            tollYuan = path.tollCost.takeIf { it >= 0 }
-                        )
+                        PlannedRoute(id, path, includeRoads)
                     }
                 if (routes.isNotEmpty()) {
                     cont.resume(routes)

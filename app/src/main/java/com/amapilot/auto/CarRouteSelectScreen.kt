@@ -2,7 +2,6 @@ package com.amapilot.auto
 
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
-import androidx.car.app.model.Action
 import androidx.car.app.model.Header
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
@@ -10,6 +9,9 @@ import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.MapWithContentTemplate
 import androidx.car.app.navigation.model.MapController
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 
 /**
  * 选路**pushed 屏**（预导航多路线决策 / 导航中备选切换共用）。
@@ -18,18 +20,22 @@ import androidx.car.app.navigation.model.MapController
  * 栈语义：预导航 = Navigation → Search → RouteSelect（back 回地点选择页）；
  * 导航中 = Navigation → RouteSelect（back 回地图）。
  *
- * 单击定稿：行用逐行 `setOnClickListener`（radio 语义下点已选中行不产生变化）；
- * 不挂 header BACK 钮，否则旋钮初始焦点落在「返回」而非路线首行。提交/直选经
- * [CarMapControl.exitRouteSelect] 与 [CarMapControl.onRouteSelectClosed] 关屏，
- * back 退出由 onDestroy 收掉选路图形态。
+ * 第一次点击或按压路线行预览路线，再次激活同一行确认。
+ * 旋钮焦点由宿主控制，转动焦点本身不改变应用的预览。
  */
 class CarRouteSelectScreen(carContext: CarContext) : Screen(carContext) {
 
     init {
-        // 提交/直选收尾后关闭本屏（钩子本屏独占，destroy 时复位）
+        // 提交或取消时关闭本屏，销毁时释放回调。
         CarMapControl.onRouteSelectClosed = {
             runCatching {
                 if (screenManager.top === this) screenManager.pop()
+            }
+        }
+        lifecycleScope.launch {
+            // 预览只刷新地图；重发宿主列表会把旋钮焦点拉回第一行。
+            CarMapControl.routeSelect.drop(1).collect { routes ->
+                if (routes != null) invalidate()
             }
         }
         lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
@@ -37,7 +43,7 @@ class CarRouteSelectScreen(carContext: CarContext) : Screen(carContext) {
                 // back 退出：收掉选路图形态（预导航目标点一并清除）；
                 // exitRouteSelect 的关屏钩子有 top===this 守卫，不会重复 pop
                 if (CarMapControl.routeSelect.value != null) {
-                    CarMapControl.exitRouteSelect(null)
+                    CarMapControl.exitRouteSelect()
                 }
                 CarMapControl.onRouteSelectClosed = null
             }
@@ -49,47 +55,33 @@ class CarRouteSelectScreen(carContext: CarContext) : Screen(carContext) {
         .getOrElse { ListTemplate.Builder().setLoading(true).build() }
 
     private fun panel(): Template {
-        val opts = CarMapControl.routeSelect.value.orEmpty()
-        // 选路态不挂顶栏动作与右竖排（旋钮通道 = 侧栏列表行）；MWCT 库不校验
-        // ActionStrip，NavigationTemplate 的「≥1 动作」限制不适用
+        val options = CarMapControl.routeSelect.value.orEmpty()
+        val rows = ItemList.Builder().apply {
+            options.forEach { route ->
+                val details = listOf(
+                    route.distText, route.tollText, route.lightsText
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+                addItem(
+                    Row.Builder()
+                        .setTitle(
+                            listOf(route.label, route.timeText, route.deltaText)
+                                .filter { it.isNotBlank() }.joinToString(" · ")
+                        )
+                        .addText(details)
+                        .setOnClickListener { CarMapControl.selectRouteRow(route.pathId) }
+                        .build()
+                )
+            }
+        }.build()
         return MapWithContentTemplate.Builder()
             .setMapController(MapController.Builder().build())
             .setContentTemplate(
                 ListTemplate.Builder()
-                    // 标题头不带 BACK 动作：BACK 钮会抢走旋钮初始焦点（见类 KDoc）
+                    // 不挂 BACK 动作，旋钮进入列表时优先落在路线行。
                     .setHeader(Header.Builder().setTitle("选择路线").build())
-                    .setSingleList(
-                        ItemList.Builder().apply {
-                            opts.forEach { o ->
-                                addItem(
-                                    Row.Builder()
-                                        .setTitle(
-                                            (if (o.current) "✓ " else "") +
-                                                o.label + " · " + o.timeText +
-                                                if (o.deltaText.isNotBlank()) "  " + o.deltaText else ""
-                                        )
-                                        .addText(
-                                            listOf(o.distText, o.tollText, o.lightsText)
-                                                .filter { it.isNotBlank() }
-                                                .joinToString(" · ")
-                                        )
-                                        .setOnClickListener {
-                                            android.util.Log.i(
-                                                "CarMapDisplay",
-                                                "route select row clicked: ${o.pathId}"
-                                            )
-                                            CarMapControl.exitRouteSelect(o.pathId)
-                                        }
-                                        .build()
-                                )
-                            }
-                            // 无「取消」行：宿主返回通道（箭头/返回键/旋钮 back）
-                            // 完整覆盖取消语义；pop 触发 onDestroy 收选路图形态
-                        }.build()
-                    )
+                    .setSingleList(rows)
                     .build()
             )
             .build()
     }
-
 }

@@ -1996,6 +1996,7 @@ private fun RoutePanel(
             ) { page ->
                 RouteCard(
                     route = routes[page],
+                    routeNumber = page + 1,
                     selected = page == selectedIndex,
                     onSelect = { onSelect(page) }
                 )
@@ -2020,7 +2021,7 @@ private fun RoutePanel(
 
 /** 单条路线卡片（Google Maps 风格：选中态用主题令牌，夜间自动切深蓝底）。 */
 @Composable
-private fun RouteCard(route: PlannedRoute, selected: Boolean, onSelect: () -> Unit) {
+private fun RouteCard(route: PlannedRoute, routeNumber: Int, selected: Boolean, onSelect: () -> Unit) {
     Surface(
         onClick = onSelect,
         modifier = Modifier.width(ROUTE_CARD_WIDTH),
@@ -2032,6 +2033,11 @@ private fun RouteCard(route: PlannedRoute, selected: Boolean, onSelect: () -> Un
         border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "路线 $routeNumber",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Text(
                 text = formatDuration(route.durationSeconds),
                 style = MaterialTheme.typography.titleLarge,

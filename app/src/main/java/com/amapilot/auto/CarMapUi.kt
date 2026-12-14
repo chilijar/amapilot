@@ -6,7 +6,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.foundation.Canvas
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
@@ -243,7 +242,7 @@ fun CarMapOverlay(
 
         // ── 选路自绘层（路线线/序号徽标：投影 Canvas 跟相机） ──
         if (routeSel != null) {
-            SelectGraphicsLayer()
+            SelectGraphicsLayer(c.badgeBg, c.badgeText)
         }
 
         // ── 车速环（展示；导航+巡航统一右下·竖排左侧。选路态隐藏，与卡片一致） ──
@@ -344,102 +343,6 @@ fun CarMapOverlay(
         // ── 搜索弹出卡片：状态行 + 模式行(导航态) + 网格；窄窗降单列 ──
         // 选路面板已迁宿主 MWCT 侧栏 ListTemplate（旋钮可焦、触摸可点；自绘表面
         // 进不了宿主焦点系统）
-    }
-}
-
-/**
- * 选路路线/序号徽标自绘层：投影换算的 Compose Canvas（相机变化逐帧重投影）。
- * MWCT 态引擎覆盖物新增不进渲染层，故改叠加层自绘保同屏可见。
- */
-@Composable
-private fun SelectGraphicsLayer() {
-    // 相机 tick / 选路版本：读取即订阅 → 变化触发重组重投影
-    val camTick by CarMapControl.cameraTick.collectAsState()
-    val selVer by CarMapControl.selVersion.collectAsState()
-    // 徽标底/文字随昼夜（与卡片同源；Canvas lambda 里不能调 composable，先捕获）
-    val c = carPalette()
-    Canvas(Modifier.fillMaxSize()) {
-        val tick = camTick + selVer // 订阅锚点（值本身不参与绘制）
-        if (tick < Long.MIN_VALUE / 2) return@Canvas
-        val paths = CarMapControl.selPaths
-        val selectedId = CarMapControl.selSelectedId
-        val opts = CarMapControl.selOpts
-        val native = drawContext.canvas.nativeCanvas
-
-        fun stroke(pts: List<com.amap.api.maps.model.LatLng>, px: Float, color: Int) {
-            if (pts.size < 2) return
-            val path = android.graphics.Path()
-            val step = maxOf(1, pts.size / 80)
-            var first = true
-            var i = 0
-            while (i < pts.size) {
-                val sp = CarMapControl.projectToScreen(pts[i])
-                if (sp != null) {
-                    if (first) {
-                        path.moveTo(sp.x.toFloat(), sp.y.toFloat())
-                        first = false
-                    } else {
-                        path.lineTo(sp.x.toFloat(), sp.y.toFloat())
-                    }
-                }
-                i += step
-            }
-            // 末点补全（采样步长跳过终点会让线短一截）
-            CarMapControl.projectToScreen(pts.last())?.let {
-                if (!first) path.lineTo(it.x.toFloat(), it.y.toFloat())
-            }
-            native.drawPath(
-                path,
-                android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    style = android.graphics.Paint.Style.STROKE
-                    strokeWidth = px
-                    this.color = color
-                    strokeJoin = android.graphics.Paint.Join.ROUND
-                    strokeCap = android.graphics.Paint.Cap.ROUND
-                }
-            )
-        }
-
-        // 备选线（底）→ 当前路线白描边 + 蓝主线（顶）
-        paths.forEach { (id, pts) ->
-            if (id != selectedId) stroke(pts, 11f * density, 0xFF4EA0FF.toInt())
-        }
-        paths[selectedId]?.let { pts ->
-            stroke(pts, 19f * density, 0xFFFFFFFF.toInt())
-            stroke(pts, 13f * density, 0xFF4EA0FF.toInt())
-        }
-
-        // 序号徽标：弧长比例错开防重叠；详情在宿主侧栏行
-        val numById = opts.withIndex().associate { it.value.pathId to (it.index + 1) }
-        val fracs = listOf(0.50f, 0.25f, 0.80f, 0.15f, 0.90f)
-        opts.forEach { o ->
-            val pts = paths[o.pathId] ?: return@forEach
-            val num = numById[o.pathId] ?: return@forEach
-            val frac = fracs.getOrElse(num - 1) { 0.5f }
-            val pos = pts[(pts.size * frac).toInt().coerceIn(0, pts.size - 1)]
-            val sp = CarMapControl.projectToScreen(pos) ?: return@forEach
-            val d = 44f * density
-            val rect = android.graphics.RectF(
-                sp.x - d / 2, sp.y - d / 2, sp.x + d / 2, sp.y + d / 2
-            )
-            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-            paint.color = if (o.current) 0xFF4EA0FF.toInt() else c.badgeBg
-            native.drawOval(rect, paint)
-            if (!o.current) {
-                paint.color = 0xFF8A93A6.toInt()
-                paint.style = android.graphics.Paint.Style.STROKE
-                paint.strokeWidth = 2.5f * density
-                native.drawOval(rect, paint)
-            }
-            paint.style = android.graphics.Paint.Style.FILL
-            // 选中徽标 = 蓝底白字（两态恒定）；备选徽标随昼夜（白底深字/深底白字）
-            paint.color = if (o.current) 0xFFFFFFFF.toInt() else c.badgeText
-            paint.textSize = 22f * density
-            paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
-            val t = "$num"
-            val tw = paint.measureText(t)
-            native.drawText(t, sp.x - tw / 2, sp.y + 8f * density, paint)
-        }
     }
 }
 

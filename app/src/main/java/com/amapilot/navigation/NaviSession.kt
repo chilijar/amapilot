@@ -472,6 +472,10 @@ object NaviSession {
         )
     }
 
+    /** 选路打开时读取当前引擎备选路线的道路属性。 */
+    internal fun routeRoads(): Map<Int, Map<RouteEdge, RouteRoad>> =
+        navi?.naviPaths?.mapValues { (_, path) -> path.routeRoads() }.orEmpty()
+
     /** 从引擎重读备选路线（多路径模式下随行驶更新）；不改变当前选中路线。 */
     fun refreshRouteData() {
         val navi = this.navi ?: return

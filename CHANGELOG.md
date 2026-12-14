@@ -7,6 +7,35 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.30.0] - 2026-12-14
+
+### Changed
+
+- Phone cruise and turn-by-turn navigation share one driving map, so switching
+  modes keeps the map mounted and swaps the relevant overlays.
+- Phone and Android Auto route cards show numbered routes and compact distance
+  and toll details. Free routes omit the toll. Place search results show
+  straight-line distance from the current location when available.
+- Android Auto shows all route alternatives without preselecting one. Touch or
+  press a route row once to preview it without moving the map, then activate the
+  same row again to confirm.
+- Android Auto route previews draw shared segments once and place numbered
+  callouts near distinctive branches. Map framing adapts to the available area
+  and display density, including the space below the route list on portrait
+  screens.
+
+### Fixed
+
+- Android Auto starts preparing the map as soon as the fast startup path receives
+  a surface, and keeps 3D buildings visible when automatic cruise starts.
+
+### Still to check on hardware
+
+- Phone map continuity when arriving and returning to cruise, and Android Auto
+  cold-start time, physical rotary controls, and cruise positioning on a real car.
+- The 2560×1440 DHU session disconnected before delivering a map surface, so
+  route selection at that resolution remains unverified.
+
 ## [0.29.0] - 2026-12-14
 
 ### Changed

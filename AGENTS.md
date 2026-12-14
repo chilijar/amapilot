@@ -144,12 +144,14 @@ app/src/main/java/com/amapilot/
   （bbox 米跨度 ÷ 可见区像素 → log2 换算 zoom；锚点后置 `setPointToCenter` + 同步
   lastCenter 账本）。勿依赖引擎 fitter。选路模板 = MWCT（自绘 Surface + 宿主侧栏
   ListTemplate 旋钮行）；预导航 refit 取 `selPaths` 缓存（引擎 routePaths 空会清缓存）。
+  竖屏选路专用 `routeSelectViewport`：宿主报告贯穿全高的左内缩，但短列表下仍有全宽地图。
+  下方空间足够时按该区域的宽高和中心重新取景，相机和编号同源；下方被遮挡时回退右侧。
+  选路按 SDK 比例尺估算并为竖屏路线两端留白；预览本身不重新取景。
 - **宿主 SearchTemplate 键盘**：`setShowKeyboardByDefault(false)` 不自动弹；点搜索栏/
   麦克风唤起 = 宿主焦点固有行为（app 层不可抑制）。
-- **选路屏单击定稿**：commitPreNav **不**自动重 push 选路屏（否则="必须按两下"）；
-  `CarRouteSelectScreen` 不挂 header BACK 钮（否则旋钮初始焦点落"返回"）；路线行 =
-  逐行 `setOnClickListener`（radio 语义下点已选中行无变化 = 又一"按两下"来源）；
-  取消 = 宿主返回通道（无「取消」行）。
+- **选路两步确认**：进入选路屏时全部路线等权显示；首次点路线行（触摸或旋钮
+  按压）只高亮该路线，再次激活同一行才提交并关屏。旋钮转动由宿主移动焦点，
+  不派发地图预览回调。`CarRouteSelectScreen` 不挂 header BACK，取消走宿主返回通道。
 - **多路线**：`calculateDriveRoute(..., DRIVING_MULTIPLE_ROUTES_DEFAULT)` 返回 naviPaths。
   **导航中换路线 = `recalculate` 从当前位重算（唯一可行通道，勿再尝试精确选路）**：
   `selectRouteId` 返回 true 但引导流不换（归属过滤丢 info = UI 冻结）；`selectMainPathID`
@@ -192,7 +194,7 @@ app/src/main/java/com/amapilot/
   （宿主焦点系统跳过透明动作）；自绘像素进宿主焦点环 = 进程边界不可能。
 - **设置/选路 = OsmAnd 式半屏**（MWCT + 内容 ListTemplate，地图保持可见）：设置 =
   [路线配置·当前 ›][音频播报·当前 ›] 二级（四 toggle / 播报模式三档 radio + 内容三
-  checkbox，即存即关、与手机同源 Prefs）；选路 = pushed 屏逐行单击即提交即关 + pop。
+  checkbox，即存即关、与手机同源 Prefs）；选路 = pushed 屏，两步确认后关屏 + pop。
 - **ActionStrip / mapActionStrip 硬上限 4 动作**（超限宿主 `validateOrThrow` 抛异常
   杀进程）。"≥1 动作"仅 NavigationTemplate 强制（空/省略 → 模板失败 → Surface 不派发）；
   **MWCT 可整体省略 ActionStrip**（勿挂无功能占位钮）。
@@ -792,8 +794,8 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
 - **车机端发起导航必须经 `CarRouteStarter`**（先算路再 start，否则无路线数据 = 卡片
   0m/0min）。起点取巡航/导航会话位置，退回系统 GPS 最近定位。重导航先 `stop()` 再算路
   （导航中引擎吞掉算路回调 → 协程挂死），15s 超时兜底。
-- **预导航选路**：算路期间 pill「算路中…」；多路线 push 选路屏，行点击 `commitPreNav`
-  以该路线 start（`selectRouteId` 仅导航前生效，先 start 再切会被拒绝）。单路线直接 start。
+- **预导航选路**：算路期间 pill「算路中…」；多路线 push 选路屏，再次点击已选路线调用 `commitPreNav`
+  以预览路线 start（`selectRouteId` 仅导航前生效，先 start 再切会被拒绝）。单路线直接 start。
 - **选路栈语义**：push 后预导航栈 = Navigation→Search→RouteSelect（back = 回地点选择页）；
   导航中 = Navigation→RouteSelect（back = 回地图）。提交 = `exitRouteSelect` + pop；
   back 退出 = 屏 lifecycle onDestroy 收选路图形态。
