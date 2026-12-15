@@ -18,6 +18,8 @@
 
 ## 截图
 
+### 手机
+
 | 浏览地图 | 路线选择 | TBT 导航 |
 |:---:|:---:|:---:|
 | ![浏览地图](docs/screenshots/browse_map.png) | ![路线选择](docs/screenshots/route_cards.png) | ![TBT 导航](docs/screenshots/tbt_navigating.png) |
@@ -25,6 +27,16 @@
 | TBT 面板 | 巡航模式 | 夜间搜索 |
 |:---:|:---:|:---:|
 | ![TBT 面板](docs/screenshots/tbt_panel.png) | ![巡航模式](docs/screenshots/cruise.png) | ![夜间搜索](docs/screenshots/night_search.png) |
+
+### Android Auto
+
+| 转向导航 | 3D 巡航 |
+|:---:|:---:|
+| ![Android Auto 横屏：转向提示、车道指引和车速](docs/screenshots/android_auto_navigation.png) | ![Android Auto 横屏：3D 巡航地图和车速](docs/screenshots/android_auto_cruise.png) |
+
+| 横屏路线预览 | 竖屏路线预览 |
+|:---:|:---:|
+| <a href="docs/screenshots/android_auto_route_selection.png"><img src="docs/screenshots/android_auto_route_selection.png" alt="Android Auto 横屏：高亮路线 2，保留其余备选路线" width="560"></a> | <a href="docs/screenshots/android_auto_portrait.png"><img src="docs/screenshots/android_auto_portrait.png" alt="Android Auto 竖屏：路线在列表下方居中" width="200"></a> |
 
 ## 下载
 
