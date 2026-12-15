@@ -76,4 +76,23 @@ class RouteSelectGeometryTest {
         val full = CarScreenMetrics.of(700, 1190, 440, 28, 672, 1178)
         assertEquals(rightSide.copy(bottom = 1190), routeSelectViewport(full, 3, 2f))
     }
+
+    @Test
+    fun hostMediaInsetsAreUsedEvenWhenFollowMetricsIgnoreThem() {
+        val landscape = CarScreenMetrics.of(800, 400, 408, 28, 678, 360)
+        assertEquals(800, landscape.right)
+        assertEquals(400, landscape.bottom)
+        val visible = RouteSelectViewport(408, 28, 678, 360)
+        assertEquals(visible, routeSelectViewport(landscape, 3, 1f, visible))
+    }
+
+    @Test
+    fun portraitUsesHostBottomEdgeAndFallsBackToSideWithMediaWindowOpen() {
+        val portrait = CarScreenMetrics.of(700, 1190, 440, 28, 672, 1178)
+        val full = RouteSelectViewport(440, 28, 672, 1178)
+        assertEquals(RouteSelectViewport(0, 472, 672, 1178), routeSelectViewport(portrait, 3, 1f, full))
+        val media = full.copy(bottom = 810)
+        assertEquals(media, routeSelectViewport(portrait, 3, 1f, media))
+    }
+
 }

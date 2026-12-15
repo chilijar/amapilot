@@ -7,6 +7,27 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.30.1] - 2026-12-15
+
+### Fixed
+
+- Android Auto refits route previews and numbered callouts when the host opens
+  or closes the media panel, using the remaining visible map area.
+- Recentering after dragging the navigation map cancels the previous camera
+  animation and restores the normal follow position without repeated bounce.
+- During a confirmed stop, the car map holds the vehicle marker position,
+  heading, and camera framing until driving resumes.
+- Starting navigation from cruise captures the current car position before
+  stopping cruise. Fallback GPS coordinates are converted to the map's coordinate
+  system before route planning.
+- The zoom buttons work during navigation. Repeated presses accumulate, and
+  manual zoom is held for 30 seconds before automatic zoom resumes.
+
+### Still to check on a real car
+
+- Map stability at stops and the cruise-to-navigation position handoff on
+  parallel or stacked roads.
+
 ## [0.30.0] - 2026-12-14
 
 ### Changed

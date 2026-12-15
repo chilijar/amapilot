@@ -75,10 +75,18 @@ internal fun routeSelectViewport(
     metrics: CarScreenMetrics,
     routeCount: Int,
     density: Float,
+    hostArea: RouteSelectViewport? = null,
 ): RouteSelectViewport {
-    val side = RouteSelectViewport(metrics.left, metrics.top, metrics.right, metrics.bottom)
+    val side = hostArea?.let { area ->
+        RouteSelectViewport(
+            area.left.coerceIn(0, metrics.width), area.top.coerceIn(0, metrics.height),
+            area.right.coerceIn(0, metrics.width), area.bottom.coerceIn(0, metrics.height),
+        ).takeIf { it.width > 0 && it.height > 0 }
+    } ?: RouteSelectViewport(metrics.left, metrics.top, metrics.right, metrics.bottom)
     if (metrics.height <= metrics.width || !metrics.hostCardColumn || routeCount <= 0) return side
-    val panelBottom = metrics.top + ((108 + 112 * routeCount) * density).toInt()
-    val below = RouteSelectViewport(metrics.leftSoft, panelBottom, metrics.right, metrics.bottom)
+    // 右侧媒体窗口展开后，仅使用宿主保证可见的矩形，不再推测列表下方能横向展开。
+    if (metrics.width - side.right > 32 * density) return side
+    val panelBottom = side.top + ((108 + 112 * routeCount) * density).toInt()
+    val below = RouteSelectViewport(metrics.leftSoft, panelBottom, side.right, side.bottom)
     return if (below.height >= below.width * 0.6f && below.width > side.width) below else side
 }

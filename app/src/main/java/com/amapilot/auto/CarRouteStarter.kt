@@ -3,6 +3,7 @@ package com.amapilot.auto
 import android.content.Context
 import android.util.Log
 import com.amap.api.maps.model.LatLng
+import com.amapilot.map.SystemLocations
 import com.amapilot.navigation.CruiseSession
 import com.amapilot.navigation.NaviSession
 import com.amapilot.navigation.RoutePlanner
@@ -26,7 +27,23 @@ object CarRouteStarter {
      */
     fun start(context: Context, dest: LatLng, name: String? = null) {
         appContext = context.applicationContext
-        if (CruiseSession.isActive) CruiseSession.stop()
+        // stop() 会清空会话位置。先取车机正在显示的巡航位置，避免切到另一条路做起点。
+        val cruising = CruiseSession.isActive
+        val shownOrigin = if (cruising) CarMapControl.presentation?.displayedCruisePosition() else null
+        val sessionFix = when {
+            cruising -> CruiseSession.location.value
+            NaviSession.isActive -> NaviSession.location.value
+            else -> null
+        }
+        val sessionOrigin = sessionFix?.coord?.let { LatLng(it.latitude, it.longitude) }
+        val origin = shownOrigin ?: sessionOrigin
+        val originSource = when {
+            shownOrigin != null -> "cruise-display"
+            sessionOrigin != null && cruising -> "cruise-fix"
+            sessionOrigin != null -> "navigation-fix"
+            else -> "live-fallback"
+        }
+        if (cruising) CruiseSession.stop()
         // 重导航必须先整体收掉旧会话：引擎导航中会吞掉 calculateDriveRoute 回调
         // （协程挂死），且 startNavi 在导航中会被忽略——旧路线/路程/方向全部残留
         if (NaviSession.isActive) NaviSession.stop()
@@ -41,9 +58,10 @@ object CarRouteStarter {
                 var attempt = 0
                 while (result == null && attempt < 4) {
                     result = runCatching {
-                        val origin = currentLocation(context) ?: return@runCatching null
+                        val from = origin ?: currentLocation(context) ?: return@runCatching null
+                        Log.i("CarRouteStarter", "route origin ($originSource): ${from.latitude},${from.longitude}")
                         RoutePlanner(context.applicationContext)
-                            .planDriveRoutes(origin, dest, includeRoads = true)
+                            .planDriveRoutes(from, dest, includeRoads = true)
                     }.getOrNull()
                     if (result == null) {
                         attempt++
@@ -106,39 +124,13 @@ object CarRouteStarter {
         )
     }
 
-    /** 当前位置：巡航/导航会话位置优先，退回车机 GPS（AA 车顶天线，会话未起时
-     *  也可能已有 fix），再退回系统 GPS 最近定位，最后系统融合最近定位（室内无
-     *  GPS fix 时 lastKnown 为 null）。 */
+    /** 无会话位置时取车机 GPS，再退回已转换为 GCJ-02 的系统最近定位。 */
     private fun currentLocation(context: Context): LatLng? {
-        (CruiseSession.location.value ?: NaviSession.location.value)?.coord?.let {
-            return LatLng(it.latitude, it.longitude)
-        }
-        // 车机 GPS（WGS84 → GCJ-02）：CarSensorRelay 保证新鲜度，过期即为 null
-        com.amapilot.auto.CarSensorRelay.location.value?.let { fix ->
-            val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
-                fix.latitude, fix.longitude
-            )
+        CarSensorRelay.location.value?.let { fix ->
+            val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(fix.latitude, fix.longitude)
             return LatLng(gcj.lat, gcj.lng)
         }
-        // 显式权限检查（lint MissingPermission 不识别 runCatching 兜底）
-        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
-            context, android.Manifest.permission.ACCESS_FINE_LOCATION
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                context, android.Manifest.permission.ACCESS_COARSE_LOCATION
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            runCatching {
-                val lm = context.getSystemService(android.location.LocationManager::class.java)
-                lm?.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)?.let {
-                    return LatLng(it.latitude, it.longitude)
-                }
-                lm?.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)?.let {
-                    return LatLng(it.latitude, it.longitude)
-                }
-            }
-        }
-        return com.amapilot.map.SystemLocations.lastKnownGcj(context)
+        return SystemLocations.lastKnownGcj(context)
     }
 
     internal fun isEmulatorDevice(): Boolean =

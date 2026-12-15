@@ -146,7 +146,8 @@ app/src/main/java/com/amapilot/
   ListTemplate 旋钮行）；预导航 refit 取 `selPaths` 缓存（引擎 routePaths 空会清缓存）。
   竖屏选路专用 `routeSelectViewport`：宿主报告贯穿全高的左内缩，但短列表下仍有全宽地图。
   下方空间足够时按该区域的宽高和中心重新取景，相机和编号同源；下方被遮挡时回退右侧。
-  选路按 SDK 比例尺估算并为竖屏路线两端留白；预览本身不重新取景。
+  选路取景与编号使用宿主报告的原始可见边界（不套跟随态的内缩阈值），媒体窗口展开或
+  收起时用缓存路线重新拟合；预览本身不重新取景。
 - **宿主 SearchTemplate 键盘**：`setShowKeyboardByDefault(false)` 不自动弹；点搜索栏/
   麦克风唤起 = 宿主焦点固有行为（app 层不可抑制）。
 - **选路两步确认**：进入选路屏时全部路线等权显示；首次点路线行（触摸或旋钮
@@ -269,7 +270,8 @@ app/src/main/java/com/amapilot/
   巧合成立，竖屏底部真遮挡（媒体卡 208px）下锚点沉进遮挡区（2026-12 竖屏冒烟
   实录）；横屏常态两值相等 = 零回归。
   **zoom 缩放/俯仰上抬/机动拉近，一切相机变化都不动它——逆投影前馈**（2026-12
-  定稿）：前推米数每帧 = 车到 `fromScreenLocation(车位上方 aheadPx 处)` 的距离，
+  定稿）：前推米数每帧 = 相机目标到 `fromScreenLocation(相机中心下方 aheadPx 处)` 的距离，
+  回中取消旧动画，按跟随姿态解算并直接落到车锚点，避免从拖偏后的离屏车位学习误差。
   zoom/tilt 不变的帧零误差、zoom 变化帧按 `2^Δzoom` 外推补一帧滞后；`anchorCorr`
   慢速比例修正（增益 0.2/帧、死区 1px、仅稳态窗口更新、单步 ±10% + 夹 [0.5,1.5]
   防大跳变死锁）只吸收残差。**根因** = 相机绕 target（取景中心处的地面点）做
@@ -310,7 +312,8 @@ app/src/main/java/com/amapilot/
   两处根因：①拖动后 `follow=false`，宿主顶栏隐/显触发 `onVisibleAreaChanged` →
   `onSurfaceResized()` 旧逻辑无条件 `showOverview()` = 跳到整条路线取景（观感
   「被拖走」）——现在仅显式全览态才重取景，拖偏态保持用户相机；②手动缩放保持期
-  原 15s → 同 30s。闲置判定在 ticker 的 `moveCamera` 里（`resumeFollowIfIdle`）。
+  原 15s → 同 30s。跟随帧使用按钮写入的目标 zoom，连续点按按目标累加，避免跟随动画
+  以尚未到位的 zoom 覆盖缩放；拖偏态缩放保留当前取景中心。闲置判定在 ticker 的 `moveCamera` 里（`resumeFollowIfIdle`）。
   手机 TBT/巡航原本就是「拖动后保持到点回中」，补了同窗口的闲置自动恢复。巡航
   （车机）走同一 presentation，同病同治。
 - **AA 闪断重连 = 相机吸附到「活位置」**（`onSurfaceReattached`，用户真车症状
@@ -336,9 +339,9 @@ app/src/main/java/com/amapilot/
   降 0.4，起步 ~2 拍退出不拖显示）、进入线 **5**（实测噪声上限——持续 ≥5 的蠕行
   EMA 收敛到速度值，永不进停车态；6km/h 蠕行经锚点逃逸 15m 退出后不重进）、确认
   2s。**导航态 speedKmh 由此对齐巡航态仲裁**：停车归零 > 车表（m/s×3.6 夹 ≥0）>
-  引擎兜底（手机屏导航时 relay 未运行恒走引擎路径，行为不变）。显示位冻结死区 12m
-  （车机 ticker `DR_STANDSTILL_BAND_M` + 手机 TBT 同语义）：停车态 fix 游走 ≤12m
-  不驱动显示位/箭头，超出 = 真位移恢复吸收。判定只改**显示语义**（`state.standstill`
+  引擎兜底（手机屏导航时 relay 未运行恒走引擎路径，行为不变）。车机确认停车后持有显示位、
+  航向和相机使用的机动距离，退出停车态后恢复跟随；手机 TBT 保留 12m 显示位死区。
+  判定只改**显示语义**（`state.standstill`
   + speedKmh 归零），位置流保持原值——灰线/到达/LocFix 不受污染。诊断：车机
   follow 日志带 `stop` 标记。
 - **机动参照点 = 停止线（`NaviText.MANEUVER_LEAD_M=15` 基础值 + 按路口自动调整，
@@ -792,8 +795,9 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   （`Action.BACK`）；`setLoading(true)` 与 `setItemList` 互斥；`onGetTemplate` 不得外抛
   （违者崩溃 + 宿主错误屏）。
 - **车机端发起导航必须经 `CarRouteStarter`**（先算路再 start，否则无路线数据 = 卡片
-  0m/0min）。起点取巡航/导航会话位置，退回系统 GPS 最近定位。重导航先 `stop()` 再算路
-  （导航中引擎吞掉算路回调 → 协程挂死），15s 超时兜底。
+  0m/0min）。`stop()` 清空会话位置，须先捕获新鲜的车机巡航箭头，或当前会话位置；
+  都没有再取车机 GPS / 系统最近定位（统一转 GCJ-02）。仍先停旧会话再算路，避免引擎
+  吞回调；15s 超时兜底。`CarRouteStarter` 的 `route origin` 日志列出算路输入来源。
 - **预导航选路**：算路期间 pill「算路中…」；多路线 push 选路屏，再次点击已选路线调用 `commitPreNav`
   以预览路线 start（`selectRouteId` 仅导航前生效，先 start 再切会被拒绝）。单路线直接 start。
 - **选路栈语义**：push 后预导航栈 = Navigation→Search→RouteSelect（back = 回地点选择页）；

@@ -30,6 +30,7 @@ internal fun SelectGraphicsLayer(badgeBg: Int, badgeText: Int) {
     val selectedId by CarMapControl.previewRouteId.collectAsState()
     val density = LocalDensity.current.density
     val metrics = CarMapControl.metrics.value
+    val hostArea = CarMapControl.hostVisibleArea.value
     val data = graphics ?: return
     val projected = remember(data, cameraTick) {
         val projection = CarMapControl.routeProjection()
@@ -54,9 +55,9 @@ internal fun SelectGraphicsLayer(badgeBg: Int, badgeText: Int) {
         val fullPaths = data.paths.mapValues { (_, points) -> screenPath(project(points)) }
         ProjectedRoutes(runs, fullPaths)
     }
-    val badges = remember(projected, metrics, density) {
+    val badges = remember(projected, metrics, hostArea, density) {
         val gap = 4f * density
-        val viewport = routeSelectViewport(metrics, data.routeIds.size, density)
+        val viewport = routeSelectViewport(metrics, data.routeIds.size, density, hostArea)
         val bounds = RectF(
             viewport.left + gap, viewport.top + gap, viewport.right - gap, viewport.bottom - gap,
         )

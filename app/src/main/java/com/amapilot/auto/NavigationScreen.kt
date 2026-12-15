@@ -36,10 +36,6 @@ private const val DR_SMOOTH_SNAP_M = 60.0
  *  滞后累积到 snap 阈值 = 周期性顿挫。 */
 private const val DR_SMOOTH_BASE_RATE_MS = 4f
 
-/** 停车冻结死区（米）：停车态下 fix 游走在该死区内不驱动显示位（GPS 静止游走
- *  ±3~15m 是噪声；超出 = 真位移，恢复恒速吸收——会话侧锚点逃逸兜底同语义）。 */
-private const val DR_STANDSTILL_BAND_M = 12.0
-
 /**
  * 车机单屏：按会话状态渲染空闲/导航/巡航三态模板。
  *
@@ -137,6 +133,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
         private var smoothValid = false
         private var lastFrameMs = 0L
         private var cruiseCameraSpeedKmh: Float? = null
+        private var parkedManeuverRemain: Float? = null
 
         // 沿路线外推状态：路线引用变化时重建几何；偏线/无路线回退直线外推
         private var lastRoutePts: List<com.amap.api.maps.model.LatLng>? = null
@@ -158,6 +155,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                     fixSpeedEmaMs = 0f
                     smoothValid = false
                     cruiseCameraSpeedKmh = null
+                    parkedManeuverRemain = null
                 }
                 lastNavi = navi
                 lastCruise = cruise
@@ -193,7 +191,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                     CruiseSession.isActive -> CruiseSession.state.value.speedKmh.toFloat()
                     else -> 0f
                 }
-                // 停车态（会话判定，车表优先）：速度已归零，fix 游走死区内冻结显示位
+                // 停车态（会话判定，车表优先）：速度已归零，持有显示位直至会话确认起步
                 val stopped = when {
                     NaviSession.isActive -> NaviSession.state.value.standstill
                     CruiseSession.isActive -> CruiseSession.state.value.standstill
@@ -202,9 +200,9 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                 // 航向：引擎路匹配航向优先；GPS 航向仅行驶中可信（静止时漂移/归 0），
                 // 传 0 = Presentation 层 sticky 保持最近解算航向
                 val freeCruise = cruise && !navi
-                val holdCruiseHeading = freeCruise && (stopped || speedKmh <= 5f)
+                val holdHeading = stopped || (freeCruise && speedKmh <= 5f)
                 val bearing = when {
-                    holdCruiseHeading -> 0f
+                    holdHeading -> 0f
                     loc.roadBearing in 0.1f..359.9f -> loc.roadBearing
                     speedKmh > 5f && loc.bearing in 0.1f..359.9f -> loc.bearing
                     else -> 0f
@@ -215,6 +213,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                 } else {
                     Float.MAX_VALUE
                 }
+                parkedManeuverRemain = if (navi && stopped) parkedManeuverRemain ?: maneuverRemain else null
                 // 帧间外推 + 显示位平滑（三层）：
                 // ① 新 fix 重置锚点并推算位移速度；② 外推速度 = min(状态速度,
                 // 位移速度×1.25+1)；③ 残差恒速吸收进显示位，速度连续。
@@ -295,22 +294,17 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                     smoothValid = true
                     smoothLat = frameLat
                     smoothLng = frameLng
-                } else {
+                } else if (!stopped) {
                     val eLat = (frameLat - smoothLat) * 111_320.0
                     val eLng = (frameLng - smoothLng) * 111_320.0 *
                         kotlin.math.cos(Math.toRadians(smoothLat))
                     val errM = kotlin.math.hypot(eLat, eLng)
                     smoothErrM = errM
                     when {
-                        // 巡航停车由会话的轮速/GPS 闸门确认；退出停车态才允许位置移动。
-                        freeCruise && stopped -> Unit
                         errM > DR_SMOOTH_SNAP_M -> {
                             smoothLat = frameLat
                             smoothLng = frameLng
                         }
-                        // 停车冻结：GPS 静止游走 ≤死区不追（速度已归零 → 外推停）；
-                        // 超出死区 = 真位移，恢复恒速吸收（会话侧锚点逃逸兜底同语义）
-                        stopped && errM <= DR_STANDSTILL_BAND_M -> Unit
                         errM > 0.1 -> {
                             // 速率 = 基础 + 车速×1.0：稳态与目标同速锁定，修正按富余速率吸收
                             val rate = DR_SMOOTH_BASE_RATE_MS + stateMs
@@ -338,7 +332,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                 if (freeCruise) cruiseCameraSpeedKmh = cameraSpeedKmh
                 CarMapControl.moveCamera(
                     smoothLat, smoothLng, bearing, cameraSpeedKmh,
-                    maneuverRemain, holdHeading = holdCruiseHeading
+                    parkedManeuverRemain ?: maneuverRemain, holdHeading = holdHeading, stopped = stopped
                 )
             }
             // 重注册（幂等）：**仅在尚未收到 Surface 时**每 10s 重试——注册会触发

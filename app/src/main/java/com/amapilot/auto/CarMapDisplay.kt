@@ -44,7 +44,7 @@ private const val ANCHOR_SERVO_GAIN = 0.2f
 // 相机前推偏移（**恒定屏高分数 + 逆投影前馈**，2026-12 定稿）：车恒在取景中心
 // 下方 0.20 屏高（屏高 70% 位置，基线下移定稿）——车位置是驾驶空间参照，
 // **zoom 缩放/俯仰上抬/机动拉近，一切相机变化都不动它**：前推米数每帧由
-// fromScreenLocation(车位上方 aheadPx 处) 直接求出（zoom/tilt 不变的帧零误差，
+// fromScreenLocation(相机中心下方 aheadPx 处) 直接求出（zoom/tilt 不变的帧零误差，
 // zoom 变化帧按 2^Δzoom 外推），[anchorCorr] 慢速比例修正只吸收残差（根因 =
 // 相机绕 target 做 tilt 旋转、车箭头不在枢轴上，旧硬编码系数不含 tilt → 真车
 // 调试观察到的「位置与倾角关联」）。分数基准跨分辨率形态恒定（绝对 px 只在
@@ -174,7 +174,7 @@ object CarMapControl {
         val cur = metrics.value
         if (cur.width == width && cur.height == height) return false
         // 保留宿主上次给的可见区内缩（按新尺寸重新夹取），别一 resize 就丢掉副窗口让位
-        metrics.value = hostVisibleArea?.let { r ->
+        metrics.value = hostVisibleArea.value?.let { r ->
             CarScreenMetrics.of(width, height, r.left, r.top, r.right, r.bottom, railZone)
         } ?: CarScreenMetrics(width, height, railZone = railZone)
         Log.i(TAG, "car surface ${cur.width}x${cur.height} -> ${width}x${height}")
@@ -183,20 +183,17 @@ object CarMapControl {
 
     /** 宿主可见区（`onVisibleAreaChanged`）→ 内容区内缩。**必须参与布局**：忽略它会让
      *  卡片左缘插进 chrome、右竖排压在媒体副窗口下（逐边策略见 [CarScreenMetrics.of]）。 */
-    @Volatile
-    var hostVisibleArea: android.graphics.Rect? = null
-        private set
+    internal val hostVisibleArea = androidx.compose.runtime.mutableStateOf<RouteSelectViewport?>(null)
 
     fun setVisibleArea(left: Int, top: Int, right: Int, bottom: Int) {
-        val r = android.graphics.Rect(left, top, right, bottom)
-        val prev = hostVisibleArea
-        hostVisibleArea = r
-        if (prev == r) return
+        val r = RouteSelectViewport(left, top, right, bottom)
+        if (hostVisibleArea.value == r) return
         val cur = metrics.value
         if (right - left < 40 || bottom - top < 40) {
             Log.w(TAG, "ignore degenerate visible area $r")
             return
         }
+        hostVisibleArea.value = r
         // rail 宽度自学习：右内缩（宿主原始值）落在 rail 区间则采纳较大者
         val prevZone = railZone
         railZone = CarUiGeometry.learnedRailZone(railZone, cur.width - right)
@@ -209,7 +206,7 @@ object CarMapControl {
                 "R${next.insetRight} B${next.insetBottom} " +
                 "(content ${next.contentWidth}x${next.contentHeight} center ${next.centerX},${next.centerY})"
         )
-        if (next == cur) return
+        if (next == cur && routeSelect.value == null) return
         metrics.value = next
         // 取景中心/边界拟合都要跟着可见区走（箭头不能被副窗口盖住）
         presentation?.onViewportChanged()
@@ -615,9 +612,11 @@ object CarMapControl {
         /** 距下一机动米数（导航态；巡航省略 = 纯速度曲线）。 */
         maneuverRemainMeters: Float = Float.MAX_VALUE,
         holdHeading: Boolean = false,
+        stopped: Boolean = false,
     ) {
         presentation?.moveCamera(
-            latitude, longitude, bearing, speedKmh, maneuverRemainMeters, holdHeading = holdHeading
+            latitude, longitude, bearing, speedKmh, maneuverRemainMeters,
+            holdHeading = holdHeading, stopped = stopped
         )
     }
 
@@ -1225,7 +1224,7 @@ class CarMapPresentation(
                 !com.amapilot.navigation.CruiseSession.isActive &&
                 // 预导航选路态：空闲 GPS 锚定会每 10s 把全览取景拽回车位街道级
                 // （打断 refit 动画 = 选路屏无全览/无路线图形）
-                CarMapControl.routeSelect.value == null
+                CarMapControl.routeSelect.value == null && CarMapControl.searchStatus.value == null
             ) {
                 val prev = lastIdleFix
                 if (prev != null) {
@@ -1486,9 +1485,11 @@ class CarMapPresentation(
     }
 
     private var lastPosTimeMs = 0L
+    private var lastCruiseFrameAt = 0L
     private var posSkipStreak = 0
     private var lastSpeedKmh = 0f
     private var lastManeuverRemain = Float.MAX_VALUE
+    private var lastStopped = false
 
     /** 速度档位状态机（dive 分级确认；会话级状态，presentation 私有）。 */
     private val gearBox = com.amapilot.navigation.AutoZoom.GearBox()
@@ -1513,6 +1514,14 @@ class CarMapPresentation(
     private var issuedNorthUp = false
     private var issuedTilt = -1f
 
+    /** 当前巡航箭头坐标，与算路使用同一 GCJ-02 基准；没有新鲜巡航画面则由会话兜底。 */
+    internal fun displayedCruisePosition(): LatLng? {
+        if (!surfaceAttached || !mapLoaded || !CarMapControl.carSessionActive.value ||
+            lastCruiseFrameAt == 0L || SystemClock.elapsedRealtime() - lastCruiseFrameAt > 3_000L
+        ) return null
+        return arrowMarker?.position
+    }
+
     /** 最佳已知位置：会话位置（导航/巡航）优先，系统 lastKnown(GCJ) 兜底。
      *  会话须按 isActive 门控——stop 后 StateFlow 残留断开前旧值，直接取会
      *  复现「位置退回导航开始位置」（与 [liveFollowFix] 同规则）。 */
@@ -1532,6 +1541,7 @@ class CarMapPresentation(
     private var lastLoggedZoom = -99f
     private var lastLoggedTilt = -1f
     private var manualZoomUntilMs = 0L
+    private var manualZoomTarget = 0f
 
     // ── 箭头屏幕位探针账本（`arrow screen:` 日志判读用）──
     private var lastArrowProbeMs = 0L
@@ -1556,6 +1566,7 @@ class CarMapPresentation(
         longitude: Double,
         heading: Float,
         cameraBearing: Float,
+        snap: Boolean = false,
     ) {
         val markerAngle =
             ((heading - 2f * cameraBearing) % 360f + 360f) % 360f
@@ -1572,7 +1583,13 @@ class CarMapPresentation(
             )
             return
         }
-        m.rotateAngle = markerAngle
+        if (m.rotateAngle != markerAngle) m.rotateAngle = markerAngle
+        if (snap) {
+            m.setAnimation(null)
+            m.position = pos
+            return
+        }
+        if (m.position == pos) return
         // 位置：引擎侧 **Linear** 插值（marker 可选插值器，animateCamera 不可）。
         // 链式衔接：帧 N 目标即帧 N+1 起点，消 250ms 台阶；异常回退直设。
         runCatching {
@@ -1594,7 +1611,7 @@ class CarMapPresentation(
         highwayDive: Float = com.amapilot.navigation.AutoZoom.GEAR_DIVE[gearBox.gear],
     ): Float = com.amapilot.navigation.AutoZoom.target(speedKmh, maneuverRemainMeters, highwayDive)
 
-    /** 相机跟随（3D 车头向上；缩放 = 速度/机动自适应，手动缩放后保持 15s）。 */
+    /** 相机跟随（3D 车头向上；缩放 = 速度/机动自适应，手动缩放后保持 [USER_CAM_IDLE_MS]）。 */
     fun moveCamera(
         latitude: Double,
         longitude: Double,
@@ -1605,6 +1622,7 @@ class CarMapPresentation(
         /** >0 = 用动画过渡到目标取景（尺寸变化时用；常规跟随为 0 = 瞬移）。 */
         smoothMs: Long = 0L,
         holdHeading: Boolean = false,
+        stopped: Boolean = false,
     ) {
         // 跳变过滤（全来源）：多 provider 与缓存/网络定位交错会造成 km 级回跳
         // （箭头瞬移 + 航向翻转）；10s 内 >300m 丢弃，连丢 3 次放行真实重定位
@@ -1624,6 +1642,8 @@ class CarMapPresentation(
         posSkipStreak = 0
         lastPosTimeMs = now
         lastSpeedKmh = speedKmh
+        val justStopped = stopped && !lastStopped
+        lastStopped = stopped
         lastManeuverRemain = maneuverRemainMeters
         // 上一次位置（航向兜底用位移推算，须在覆盖前读取）
         val prevLat = lastLat
@@ -1632,6 +1652,7 @@ class CarMapPresentation(
         lastLng = longitude
         if (!mapLoaded) return
         val a = aMap ?: return
+        lastCruiseFrameAt = if (!NaviSession.isActive && com.amapilot.navigation.CruiseSession.isActive) now else 0L
         // 取景中心跟随 UI 态：窄屏箭头要避开左侧卡片列（内部按 lastCenter 去重）
         applyViewportCenter(CarMapControl.metrics.value)
         val cam = a.cameraPosition
@@ -1665,7 +1686,7 @@ class CarMapPresentation(
         }
         // 航向目标：bearing（2s 中值滤波去尖峰）→ 位移推算（>15m）→ **保持最近解算
         // 航向**（sticky）。兜底勿用 cam.bearing：北向上/全览态为 0，停车后箭头会甩向正北。
-        val wantB = if (holdHeading) {
+        val wantB = if (holdHeading || stopped) {
             bearingHist.clear()
             lastHeading
         } else {
@@ -1690,25 +1711,27 @@ class CarMapPresentation(
         // 北向上模式：bearing 恒 0、tilt 0（2D 正北），位置仍跟随
         val northUp = CarMapControl.cameraMode.value == CarMapControl.CameraMode.NORTH
         val selecting = CarMapControl.routeSelect.value != null
-        if (selecting || (!follow && !resumeFollowIfIdle(now))) {
+        if (!follow && !selecting && resumeFollowIfIdle(now)) return
+        if (selecting || !follow) {
             // 北向上视角（全览/选路/手拖压平）：相机 bearing 即当前值；
             // 用户拖偏态闲置超时则回正并落回下方常规跟随
             if (!selecting) maybeRefitOverview(now)
-            updateArrow(a, latitude, longitude, wantB, cam.bearing)
+            updateArrow(a, latitude, longitude, wantB, cam.bearing, snap = justStopped)
             return
         }
         // 速度档位推进（dive/锚点分级确认：稳定 dwell 后切档，目标值不随速度噪声抖）
         val gear = gearBox.update(speedKmh, android.os.SystemClock.elapsedRealtime())
         // 缩放：手动保持期用当前值，否则向目标平滑逼近（单一来源 AutoZoom，步长 STEP/4）
-        val zoom = if (android.os.SystemClock.elapsedRealtime() < manualZoomUntilMs) {
-            cam.zoom
+        val targetZoom = autoZoomFor(speedKmh, maneuverRemainMeters,
+            com.amapilot.navigation.AutoZoom.GEAR_DIVE[if (stopped) 0 else gear])
+        val zoom = if (now < manualZoomUntilMs) {
+            manualZoomTarget
+        } else if (stopped) {
+            targetZoom
         } else {
             com.amapilot.navigation.AutoZoom.approach(
                 cam.zoom,
-                autoZoomFor(
-                    speedKmh, maneuverRemainMeters,
-                    com.amapilot.navigation.AutoZoom.GEAR_DIVE[gear]
-                ),
+                targetZoom,
                 com.amapilot.navigation.AutoZoom.STEP / 4f
             )
         }
@@ -1717,7 +1740,7 @@ class CarMapPresentation(
         val cruise = !NaviSession.isActive && com.amapilot.navigation.CruiseSession.isActive
         val b = if (northUp) {
             0f
-        } else if (!cruise && kotlin.math.abs(db) > 60f) {
+        } else if (stopped || (!cruise && kotlin.math.abs(db) > 60f)) {
             wantB
         } else {
             (cam.bearing + db.coerceIn(-BEARING_STEP, BEARING_STEP) + 360f) % 360f
@@ -1740,40 +1763,22 @@ class CarMapPresentation(
         // 俯仰上抬/机动拉近，一切相机变化都不动它）× **可见区高**（可见区 70% 不变量，
         // 勿用表面高——竖屏底部真遮挡下表面基准把锚点沉进媒体卡后面）
         val aheadPx = CarUiGeometry.aheadPx(CarMapControl.metrics.value).toFloat()
-        // 前推米数 = **前馈**（每帧逆投影直接求前推点）+ **慢速比例修正**（只吸收残差）：
-        // - 前馈：fromScreenLocation(车位上方 aheadPx 处) 直接返回前推点的地理坐标，
-        //   前推米数 = 车到它的距离——不需要任何比例换算；把 target 设到该点后，
-        //   相机平移量恰好把车送到「取景中心 + aheadPx」（zoom/tilt 不变的帧零误差）。
-        //   zoom 变化的帧按 2^(zoom新 − zoom实测) 外推，补偿逆投影的一帧滞后。
-        // - 根因（真车调试「位置与倾角关联」）：旧硬编码系数不含 tilt；相机绕
-        //   target（取景中心处的地面点）做 tilt 旋转，车箭头不在枢轴上，tilt 变化
-        //   必然带着车动——前推米数必须随相机状态重算，车才能钉住。
-        // - 修正：纯积分伺服在 zoom 推拉期间是滞后追踪（每帧 ~4px 偏差→修正循环
-        //   = 抖动），故前馈为主；anchorCorr 为慢变比例系数（增益 0.2/帧、死区 1px、
-        //   仅稳态窗口更新），只吸收 tilt/zoom 交互的一阶残差，稳态零误差且不抖。
-        val mAhead = runCatching {
-            val proj = a.projection
-            if (cruise) {
-                // 用当前相机中心量取屏幕下方的地面距离。直接投影新车位时，
-                // 重定位或动画未到位会把离屏坐标带进逆投影，反过来把相机推得更远。
-                val center = proj.toScreenLocation(cam.target)
-                val anchor = proj.fromScreenLocation(
-                    android.graphics.Point(center.x, center.y + (aheadPx / mapViewScale).toInt())
-                )
-                meterBetween(cam.target, anchor) * Math.pow(2.0, (cam.zoom - zoom).toDouble())
-            } else {
-                val pos = LatLng(latitude, longitude)
-                val carPt = proj.toScreenLocation(pos)
-                val tip = proj.fromScreenLocation(
-                    android.graphics.Point(carPt.x, carPt.y - (aheadPx / mapViewScale).toInt())
-                )
-                meterBetween(pos, tip) * Math.pow(2.0, (zoom - cam.zoom).toDouble())
-            }
-        }.getOrNull()
-        if (mAhead == null || mAhead <= 0.0 || !mAhead.isFinite()) return
+        // 从当前相机中心向下测量车锚点，不把拖偏后的离屏车位送进逆投影。
+        if (stopped && !justStopped && now >= viewportSettleUntilMs && smoothMs <= 0L &&
+            zoom == issuedZoom && tilt == issuedTilt && b == issuedBearing && northUp == issuedNorthUp
+        ) {
+            // 动画落定后再同步实际朝向；位置不变时不会重启动画。
+            updateArrow(a, latitude, longitude, wantB, cam.bearing)
+            return
+        }
+        val mAhead = cameraAheadMeters(a, cam, aheadPx, zoom)
+        if (mAhead == null || !mAhead.isFinite()) return
         val settledNow = smoothMs <= 0L &&
             android.os.SystemClock.elapsedRealtime() >= viewportSettleUntilMs
-        if (!cruise && lastCenterY >= 0 && settledNow) {
+        if (!cruise && !stopped && aheadPx > 0f && lastCenterY >= 0 && settledNow &&
+            kotlin.math.abs(cam.zoom - zoom) < 0.02f && kotlin.math.abs(cam.tilt - tilt) < 0.1f &&
+            kotlin.math.abs(db) < 1f
+        ) {
             // 比例修正（屏幕系误差 → 相对量）：取景中心过渡窗口内不测——center 仍在
             // 280ms 插值中途，过渡量会被误当成锚点误差
             runCatching {
@@ -1781,10 +1786,8 @@ class CarMapPresentation(
                     LatLng(latitude, longitude)
                 ).y * mapViewScale
                 val relErr = ((carScreenY - (lastCenterY + aheadPx)) / aheadPx).toFloat()
-                if (kotlin.math.abs(relErr * aheadPx) > 1f) {
-                    // 单步限幅 ±10% + 系数夹 [0.5, 1.5]：重定位放行大跳变时误差可达
-                    // 数百 px，无限制会把系数打到 ≤0 永久归零（死锁）；限幅后大误差
-                    // 仅学到一小步，下一帧前馈已按新位置精确重算，系数逐步自愈回 1
+                if (kotlin.math.abs(relErr * aheadPx) in 1f..(aheadPx / 3f)) {
+                    // 仅学习稳态的小残差；大误差通常是切换姿态或重定位，不进入反馈。
                     val step = (ANCHOR_SERVO_GAIN * relErr).coerceIn(-0.1f, 0.1f)
                     anchorCorr = (anchorCorr * (1.0 - step)).coerceIn(0.5, 1.5)
                 }
@@ -1796,7 +1799,7 @@ class CarMapPresentation(
             offsetDeg / kotlin.math.cos(Math.toRadians(latitude)) * kotlin.math.sin(rad)
         // 稳态短路：目标位/zoom/bearing/朝向/俯仰全未变 = 重复 animateCamera 只空转重启
         val settled = android.os.SystemClock.elapsedRealtime() >= viewportSettleUntilMs
-        if (arrowMarker != null && settled && smoothMs <= 0L &&
+        if (!justStopped && arrowMarker != null && settled && smoothMs <= 0L &&
             kotlin.math.abs(aheadLat - issuedTgtLat) < 1e-7 &&
             kotlin.math.abs(aheadLng - issuedTgtLng) < 1e-7 &&
             kotlin.math.abs(zoom - issuedZoom) < 0.01f &&
@@ -1815,8 +1818,8 @@ class CarMapPresentation(
         // 跟随态：用引擎实际相机 bearing 解算箭头角（勿用下发目标 b——见 updateArrow
         // KDoc：动画中断/断流时两者脱节，箭头会按“相机已到位”渲染而错向甚至反向）
         val reanchorCruise = cruise && meterBetween(cam.target, LatLng(aheadLat, aheadLng)) > 300.0
-        if (reanchorCruise) arrowMarker?.position = LatLng(latitude, longitude)
-        updateArrow(a, latitude, longitude, wantB, if (reanchorCruise) b else cam.bearing)
+        updateArrow(a, latitude, longitude, wantB, if (reanchorCruise) b else cam.bearing,
+            snap = justStopped || reanchorCruise)
         val update = CameraUpdateFactory.newCameraPosition(
             CameraPosition(LatLng(aheadLat, aheadLng), zoom, tilt, b)
         )
@@ -1835,6 +1838,19 @@ class CarMapPresentation(
             a.animateCamera(update, effectiveSmooth, null)
         }
     }
+
+    /** 地图中心下方的地面距离，按目标缩放换算到下一帧。 */
+    private fun cameraAheadMeters(
+        map: com.amap.api.maps.AMap, camera: CameraPosition, ahead: Float, zoom: Float,
+    ): Double? = runCatching {
+        val projection = map.projection
+        val center = projection.toScreenLocation(camera.target)
+        val anchor = projection.fromScreenLocation(
+            android.graphics.Point(center.x, center.y + (ahead / mapViewScale).toInt())
+        )
+        (meterBetween(camera.target, anchor) * Math.pow(2.0, (camera.zoom - zoom).toDouble()))
+            .takeIf { it.isFinite() }
+    }.getOrNull()
 
     private var lastTrafficHash = 0
     private var trafficPolyline: Polyline? = null
@@ -2025,7 +2041,7 @@ class CarMapPresentation(
      *  全览始终是「当前位置→目的地」（显式全览才参与；拖偏态见 [resumeFollowIfIdle]）。 */
     private fun maybeRefitOverview(now: Long) {
         if (CarMapControl.cameraMode.value != CarMapControl.CameraMode.OVERVIEW) return
-        if (panAccumPx != overviewFitPanPx) return
+        if (panAccumPx != overviewFitPanPx || now < manualZoomUntilMs) return
         val fit = overviewFitRemain
         val remain = lastEffPosCum
         if (fit <= 0.0 || remain <= 0.0 || remain > fit * OVERVIEW_REFIT_FRAC) return
@@ -2061,16 +2077,28 @@ class CarMapPresentation(
         }
     }
 
+    /** 手动缩放：跟随态由同一相机更新位置和缩放，拖偏态保留当前取景中心。 */
     fun zoomBy(factor: Float) {
-        Log.i(TAG, "presentation.zoomBy($factor) mapLoaded=$mapLoaded")
-        if (!mapLoaded) return
-        // 手动缩放：[USER_CAM_IDLE_MS] 内自动缩放不接管（拖偏态下相机本就冻结，
-        // 该时戳同时作为「用户相机」闲置计时的续期）
-        val now = android.os.SystemClock.elapsedRealtime()
+        if (!mapLoaded || !factor.isFinite() || factor <= 0f || factor == 1f) return
+        val map = aMap ?: return
+        val now = SystemClock.elapsedRealtime()
+        val camera = map.cameraPosition
+        // 连按时从上一次目标累加，避免引擎动画尚未到位时吞掉按键。
+        val base = if (now < manualZoomUntilMs) manualZoomTarget else camera.zoom
+        val step = if (factor > 1f) 1f else -1f
+        manualZoomTarget = (base + step).coerceIn(map.minZoomLevel, map.maxZoomLevel)
         manualZoomUntilMs = now + USER_CAM_IDLE_MS
         if (userCamLastGestureMs != 0L) userCamLastGestureMs = now
-        if (factor > 1f) aMap?.animateCamera(CameraUpdateFactory.zoomIn())
-        else if (factor < 1f) aMap?.animateCamera(CameraUpdateFactory.zoomOut())
+        Log.i(TAG, "manual zoom: $base -> $manualZoomTarget follow=$follow")
+
+        if (follow && (NaviSession.isActive || com.amapilot.navigation.CruiseSession.isActive) &&
+            (lastLat != 0.0 || lastLng != 0.0)
+        ) {
+            moveCamera(lastLat, lastLng, lastHeading, lastSpeedKmh, lastManeuverRemain,
+                holdHeading = true, stopped = lastStopped)
+        } else {
+            map.moveCamera(CameraUpdateFactory.zoomTo(manualZoomTarget))
+        }
     }
 
     // ── 选路模式：备选路线灰线 + 2D 北向上全程视野 ──
@@ -2090,8 +2118,14 @@ class CarMapPresentation(
         val ahead = if (CarMapControl.preNavSelectMode) paths else trimPathsAhead(paths, lastLat, lastLng)
         follow = false
         drawSelectGraphics(ahead, opts)
+        fitRouteSelection(a, ahead.values, opts.size)
+        Log.i(TAG, "route select view: ${ahead.size} paths (compose-drawn)")
+    }
+
+    /** Surface 或真实可见边界变化时，用同一批路线和新视口重取景。 */
+    private fun fitRouteSelection(a: com.amap.api.maps.AMap, paths: Collection<List<LatLng>>, count: Int) {
         val metrics = CarMapControl.metrics.value
-        val viewport = routeSelectViewport(metrics, opts.size, densityFactor)
+        val viewport = routeSelectViewport(metrics, count, densityFactor, CarMapControl.hostVisibleArea.value)
         val paddingDp = if (metrics.width > metrics.height) {
             ROUTE_SEL_LANDSCAPE_PADDING_DP
         } else {
@@ -2101,10 +2135,9 @@ class CarMapPresentation(
         // 宿主展开列表时可能再次缩窄可见区；即时取景，避免两次动画互相打断。
         centerAnim?.cancel()
         fitPathsToVisible(
-            a, ahead.values, padding, viewport.centerX, viewport.centerY,
+            a, paths, padding, viewport.centerX, viewport.centerY,
             fallbackZoom = 12.5f, routeViewport = viewport,
         )
-        Log.i(TAG, "route select view: ${ahead.size} paths (compose-drawn)")
     }
 
     /** 选路数据刷新：重绘线/气泡/白描边，不动相机（引擎实时更新时用）。 */
@@ -2244,7 +2277,8 @@ class CarMapPresentation(
         val mPerPxNeed = maxOf(span.latM / availH, span.lngM / availW).coerceAtLeast(0.01)
         // 宽取景区按 SDK 比例尺估算时仍可能裁掉路线端点，再留一档余量。
         val wideRouteViewport = routeViewport != null &&
-            (routeViewport.top > m.top || routeViewport.width >= 600 * densityFactor)
+            ((m.height > m.width && routeViewport.left < m.left) ||
+                routeViewport.width >= 600 * densityFactor)
         val zoomMargin = if (wideRouteViewport) 0.4f else 0f
         val zoom = runCatching {
             val camera = a.cameraPosition
@@ -2375,15 +2409,37 @@ class CarMapPresentation(
         } else {
             Log.i(TAG, "recenterToLast ($lastLat,$lastLng)")
         }
-        if (lastLat != 0.0 || lastLng != 0.0) {
-            // 直接回到自适应缩放（手动/全览留下的级别不再保留）
-            aMap?.animateCamera(
-                CameraUpdateFactory.newLatLngZoom(
-                    LatLng(lastLat, lastLng),
-                    autoZoomFor(lastSpeedKmh, lastManeuverRemain)
-                )
-            )
-        }
+        if (!mapLoaded || (lastLat == 0.0 && lastLng == 0.0)) return
+        val map = aMap ?: return
+        val metrics = CarMapControl.metrics.value
+        applyViewportCenter(metrics)
+        centerAnim?.cancel()
+        setCenterPoint(map, lastCenterX, lastCenterY)
+        map.stopAnimation()
+        anchorCorr = 1.0
+        // 锁定期间继续跟随位置，但不从回中尚未落定的画面学习新的锚点修正。
+        viewportSettleUntilMs = SystemClock.elapsedRealtime() + FOLLOW_ANIM_MS * 2
+        val position = LatLng(lastLat, lastLng)
+        val zoom = autoZoomFor(lastSpeedKmh, lastManeuverRemain,
+            com.amapilot.navigation.AutoZoom.GEAR_DIVE[if (lastStopped) 0 else gearBox.gear])
+        val tilt = com.amapilot.navigation.AutoZoom.maneuverLiftTilt(lastSpeedKmh, lastManeuverRemain, carTilt())
+        val pose = CameraPosition(position, zoom, tilt, lastHeading)
+        map.moveCamera(CameraUpdateFactory.newCameraPosition(pose))
+        val ahead = cameraAheadMeters(map, map.cameraPosition, aheadPx(metrics).toFloat(), zoom) ?: 0.0
+        val rad = Math.toRadians(lastHeading.toDouble())
+        val target = LatLng(
+            lastLat + ahead * kotlin.math.cos(rad) / 111_320.0,
+            lastLng + ahead * kotlin.math.sin(rad) / (111_320.0 * kotlin.math.cos(Math.toRadians(lastLat)))
+        )
+        map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition(target, zoom, tilt, lastHeading)))
+        updateArrow(map, lastLat, lastLng, lastHeading, lastHeading, snap = true)
+        issuedZoom = zoom
+        issuedBearing = lastHeading
+        issuedTilt = tilt
+        issuedNorthUp = false
+        issuedTgtLat = target.latitude
+        issuedTgtLng = target.longitude
+        Log.i(TAG, "recenter anchored: zoom=$zoom tilt=$tilt ahead=${ahead.toInt()}m")
     }
 
     /** 跟随开关：关闭后锁定视角，重新开启时回正到最近位置。 */
@@ -2397,6 +2453,7 @@ class CarMapPresentation(
     /** Surface 摘除：暂停渲染（引擎/状态全保留）。 */
     fun onSurfaceDetached() {
         surfaceAttached = false
+        lastCruiseFrameAt = 0L
         pauseRendering()
     }
 
@@ -2492,7 +2549,7 @@ class CarMapPresentation(
     /** 可见区变化（宿主展开/收起副窗口）：与尺寸变化同一套处理。 */
     fun onViewportChanged() {
         Log.i(TAG, "viewport changed -> re-anchor map center + camera")
-        onSurfaceResized()
+        updateViewport()
     }
 
     fun onSurfaceResized() {
@@ -2515,8 +2572,18 @@ class CarMapPresentation(
                 )
             }
         }
+        // 缩放后的 MapView 像素锚点需要重新下发，即使表面坐标没变。
+        appliedCenterX = -1
+        appliedCenterY = -1
+        lastCenterX = -1
+        lastCenterY = -1
+        updateViewport()
+    }
+
+    /** 宿主可见区变化不需要重排底图表面。 */
+    private fun updateViewport() {
         if (!mapLoaded) {
-            Log.i(TAG, "surface resized before map load (camera seeds on load)")
+            Log.i(TAG, "viewport changed before map load (camera seeds on load)")
             return
         }
         val m = CarMapControl.metrics.value
@@ -2524,16 +2591,9 @@ class CarMapPresentation(
         applyViewportCenter(m)
         when {
             CarMapControl.routeSelect.value != null -> {
-                Log.i(
-                    TAG, "viewport ${m.contentWidth}x${m.contentHeight}: " +
-                        "refit route-select"
-                )
-                // 先刷新行数据（引擎实时剩余量），再按新宽高比取景（几何取 selPaths 缓存）
-                CarMapControl.refreshRouteSelectView()
-                enterRouteSelect(
-                    CarMapControl.selPaths,
-                    CarMapControl.routeSelect.value.orEmpty()
-                )
+                val a = aMap ?: return
+                val paths = CarMapControl.selPaths.ifEmpty { NaviSession.routePaths.value }
+                fitRouteSelection(a, paths.values, CarMapControl.routeSelect.value.orEmpty().size)
             }
 
             !follow -> {
@@ -2565,8 +2625,8 @@ class CarMapPresentation(
                 if (lastLat != 0.0 || lastLng != 0.0) {
                     // 与叠加层布局动画同长：地图取景与卡片同时落位
                     moveCamera(
-                        lastLat, lastLng, lastHeading, lastSpeedKmh,
-                        smoothMs = CarUiGeometry.RESIZE_ANIM_MS.toLong()
+                        lastLat, lastLng, lastHeading, lastSpeedKmh, lastManeuverRemain,
+                        smoothMs = CarUiGeometry.RESIZE_ANIM_MS.toLong(), stopped = lastStopped
                     )
                 } else {
                     recenterToLast()
