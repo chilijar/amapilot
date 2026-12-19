@@ -410,7 +410,7 @@ class ClusterMapPresentation(
         val cruise = CruiseSession.isActive
         val loc = when {
             navi -> NaviSession.location.value
-            cruise -> CruiseSession.location.value
+            cruise -> CruiseSession.currentLocation()
             else -> null
         }
         val fix = loc?.coord?.let { LatLng(it.latitude, it.longitude) }

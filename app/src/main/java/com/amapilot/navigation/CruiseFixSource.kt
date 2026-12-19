@@ -7,7 +7,13 @@ internal class CruiseFixSource {
     private var lastEngineMs: Long? = null
     private var engineRunStartMs = 0L
 
-    fun acceptEngine(nowMs: Long): Boolean {
+    fun acceptEngine(nowMs: Long, agreesWithGps: Boolean = true): Boolean {
+        if (!agreesWithGps) {
+            // 回放旧位或吸到远处道路时立刻让 GPS 接管，重新累计引擎恢复窗口。
+            usingEngine = false
+            lastEngineMs = null
+            return false
+        }
         val last = lastEngineMs
         if (last == null || nowMs - last >= ENGINE_STALE_MS) usingEngine = false
         if (last == null || nowMs - last > ENGINE_RECOVERY_GAP_MS) engineRunStartMs = nowMs
@@ -18,7 +24,11 @@ internal class CruiseFixSource {
         return usingEngine
     }
 
-    fun acceptSystem(nowMs: Long): Boolean {
+    fun acceptSystem(nowMs: Long, replacesEngine: Boolean = false): Boolean {
+        if (replacesEngine) {
+            usingEngine = false
+            lastEngineMs = null
+        }
         if (usingEngine && lastEngineMs?.let { nowMs - it < ENGINE_STALE_MS } == true) {
             return false
         }

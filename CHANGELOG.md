@@ -7,6 +7,27 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.30.2] - 2026-12-19
+
+### Fixed
+
+- Dragging the Android Auto navigation map follows the gesture direction and
+  preserves the current map tilt and heading.
+- After Android Auto reconnects, cruise ignores expired locations. A fresh,
+  precise GPS fix can correct a large position error even when the car is stopped.
+- Cruise applies the same stop detection to the car speed feed and the GPS
+  fallback. A car speed reading below 4 km/h for two seconds displays as zero;
+  readings at or above 4 km/h are shown again immediately.
+- Opening route selection during Android Auto navigation recalculates from the
+  current position and refreshes the map, distances, and travel times when the
+  results arrive. Returning without selecting can leave the recalculated route
+  active.
+
+### Still to check on a real car
+
+- Cruise positioning after reconnecting a wireless adapter and the speed source
+  used when the car is stopped.
+
 ## [0.30.1] - 2026-12-15
 
 ### Fixed

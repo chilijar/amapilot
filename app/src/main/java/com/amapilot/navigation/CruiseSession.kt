@@ -1,6 +1,12 @@
 package com.amapilot.navigation
 
 import android.content.Context
+import android.location.Location
+import android.os.SystemClock
+import com.amapilot.auto.CarSensorRelay
+import com.amapilot.map.FixLog
+import com.amapilot.map.SystemLocations
+import com.amapilot.share.CoordConverter
 import com.amap.api.navi.AMapNavi
 import com.amap.api.navi.AimlessModeListener
 import com.amap.api.navi.SimpleNaviListener
@@ -10,7 +16,9 @@ import com.amap.api.navi.model.AMapNaviTrafficFacilityInfo
 import com.amap.api.navi.model.AimLessModeCongestionInfo
 import com.amap.api.navi.model.AimLessModeStat
 import com.amap.api.navi.model.NaviInfo
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -80,6 +88,17 @@ object CruiseSession {
 
     private var fixSource = CruiseFixSource()
     private var lastPublishedSource: String? = null
+    private var lastPhoneGps: AMapNaviLocation? = null
+    private var lastEngineFixMs = 0L
+
+    /** 车机重连只使用仍新鲜的巡航位置；会话存活不等于定位仍在更新。 */
+    internal fun currentLocation(): AMapNaviLocation? = _location.value?.takeIf {
+        isActive && (!speedFromGps || isRecent(it.time)) &&
+            (lastPublishedSource != "carhw" || CarSensorRelay.location.value != null)
+    }
+
+    private fun isRecent(timeMs: Long): Boolean =
+        System.currentTimeMillis() - timeMs in 0L..POSITION_FRESH_MS
 
     /** 换源立即留痕；普通坐标继续交给 LocFix 节流。 */
     private fun publishFix(source: String, location: AMapNaviLocation) {
@@ -157,14 +176,28 @@ object CruiseSession {
                     )
                 }
             }
-            // 真机：车速表（AA 车机经 CarSensorRelay）优先于系统 GPS speed——车表为
-            // 轮速/脉冲原始值，精度与平稳性优于 GPS 多普勒；车源不可用/停更时流
-            // null 化（registerGpsStats 内让位解除），速度自动回落系统 GPS。
+            // 车表优先；停更后由系统 GPS 接手。
             if (speedFromGps) {
                 it.launch {
-                    com.amapilot.auto.CarSensorRelay.speedMps.collect { mps ->
-                        mps ?: return@collect
-                        _state.value = _state.value.copy(speedKmh = (mps * 3.6f).toInt())
+                    CarSensorRelay.location.collect { carFix ->
+                        if (carFix != null) {
+                            offerGpsFix("carhw", toCruiseFix(carFix))
+                        } else {
+                            lastPhoneGps?.takeIf { fix -> isRecent(fix.time) }?.let { fix ->
+                                offerGpsFix("sys", fix)
+                            }
+                        }
+                    }
+                }
+                it.launch {
+                    CarSensorRelay.speedMps.collectLatest { mps ->
+                        if (mps == null) return@collectLatest
+                        // StateFlow 会合并相同读数；停车确认不能依赖 GPS 或下一次变速。
+                        updateCarSpeed(mps)
+                        if (!_state.value.standstill && mps * 3.6f < StandstillGate.AUTH_MOTION_KMH) {
+                            delay(StandstillGate.CONFIRM_MS)
+                            if (CarSensorRelay.speedMps.value == mps) updateCarSpeed(mps)
+                        }
                     }
                 }
             }
@@ -174,8 +207,8 @@ object CruiseSession {
     /**
      * 真机路径：系统多 provider（GPS/网络/FUSED）提供车速和备用位置。仲裁规则：
      * - network 粗定位仅在精定位停更 [COARSE_LOC_BACKOFF_MS] 后兜底（交错写入会大跳）；
-     * - 引擎位置流活跃时系统 GPS 只更新速度、位置让位；引擎停更才兜底 `_location`；
-     *   引擎恢复需连续送点才切回（见 [CruiseFixSource]）；
+     * - 优先用车机精定位校验引擎，其次用手机精定位；引擎停更或明显偏离才接管；
+     *   引擎恢复需连续送出一致的位置才切回（见 [CruiseFixSource]）；
      * - 速度：AA 车机车速表（[com.amapilot.auto.CarSensorRelay]）优先（start 内独立
      *   collector 写入），车源活跃时本监听器的系统 GPS speed 让位；断供回落系统 GPS。
      */
@@ -188,8 +221,10 @@ object CruiseSession {
             if (fixSource !== source || gpsInjector == null) return@LocationListener
             val fixNs = location.elapsedRealtimeNanos
             if (fixNs <= lastSystemFixNs) return@LocationListener
-            val now = android.os.SystemClock.elapsedRealtime()
-            val fresh = android.os.SystemClock.elapsedRealtimeNanos() - fixNs < SPEED_FRESH_NS
+            val now = SystemClock.elapsedRealtime()
+            val ageNs = SystemClock.elapsedRealtimeNanos() - fixNs
+            if (ageNs !in 0L..POSITION_FRESH_MS * 1_000_000L) return@LocationListener
+            val fresh = ageNs < SPEED_FRESH_NS
             val fine = location.provider == android.location.LocationManager.GPS_PROVIDER ||
                 location.provider == FUSED_PROVIDER
             if (fine) {
@@ -199,62 +234,78 @@ object CruiseSession {
                 return@LocationListener
             }
             lastSystemFixNs = fixNs
-            // 速度（真机）：车速表优先（CarSensorRelay 独立 collector 在写）——车源
-            // 活跃时这里让位；系统 GPS speed 兜底（m/s→km/h 单位确定）。CRUISE 态
-            // 引擎 NaviInfo.currentSpeed 不可靠（恒 0）。seed 回放的旧 fix 须过滤
-            val hasLiveSpeed = fresh && location.hasSpeed()
-            // 停车判定帧（车表速度与 GPS 速度同喂——车表停车归 0 同样可判；
-            // 无速度样本的 stale seed 保持上判）
-            val carSpeedMps = com.amapilot.auto.CarSensorRelay.speedMps.value
-            val gateSpeedKmh = when {
-                carSpeedMps != null -> carSpeedMps * 3.6f
-                hasLiveSpeed -> location.speed * 3.6f
-                else -> Float.NaN
+            val fix = toCruiseFix(location, coarse = !fine)
+            if (CarSensorRelay.speedMps.value == null && fine && fresh && location.hasSpeed()) {
+                updateSpeed(location.speed, fix.coord.latitude, fix.coord.longitude, authoritative = false)
             }
-            val stoppedNow = if (gateSpeedKmh.isNaN()) _state.value.standstill
-            else standstillGate.update(
-                location.latitude, location.longitude, gateSpeedKmh,
-                android.os.SystemClock.elapsedRealtime(),
-                authoritative = carSpeedMps != null
-            )
-            // 停车态速度归零（仅 GPS 路径；车表速度由独立 collector 写入）
-            val speedKmh: Int? = when {
-                carSpeedMps != null -> null
-                hasLiveSpeed -> if (stoppedNow) 0 else (location.speed * 3.6f).toInt()
-                else -> null
+            if (fine) lastPhoneGps = fix
+            val car = CarSensorRelay.location.value?.takeIf { isRecent(it.time) }
+            if (car == null || (!hasUsableAccuracy(car) && isPrecise(fix))) {
+                offerGpsFix("sys", fix)
             }
-            if (speedKmh != null || stoppedNow != _state.value.standstill) {
-                _state.value = _state.value.copy(
-                    speedKmh = speedKmh ?: _state.value.speedKmh,
-                    standstill = stoppedNow
-                )
-            }
-            if (!fixSource.acceptSystem(now)) return@LocationListener
-            // 系统 GPS 为 WGS84，地图/引擎均按 GCJ-02 消费：统一转换
-            val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
-                location.latitude, location.longitude
-            )
-            publishFix("sys", AMapNaviLocation().apply {
-                coord = com.amap.api.navi.model.NaviLatLng(gcj.lat, gcj.lng)
-                this.speed = location.speed
-                // 携带 GPS 航向，否则两路位置交替时箭头方向跳变。**仅行驶中同步**
-                // （>1.4m/s）：静止时接收机 bearing 漂移不定，保持 0 由消费端兜底
-                if (location.bearing in 0.1f..359.9f && location.speed > 1.4f) {
-                    this.bearing = location.bearing
-                    this.roadBearing = location.bearing
-                }
-            })
-            // 诊断：巡航系统 GPS 兜底写入方
-            com.amapilot.map.FixLog.log(
-                "sys", gcj.lat, gcj.lng,
-                "provider=${location.provider} fresh=$fresh"
-            )
         }
-        // seed=true：回放 lastKnown 让箭头/相机秒出（旧 fix 的过期速度已被过滤）
+        // 只接实时回调；旧 lastKnown 回放可能把停车态锁在断开前的位置。
         gpsInjector = listener
-        if (!com.amapilot.map.SystemLocations.request(appContext, listener, seed = true)) {
+        if (!SystemLocations.request(appContext, listener, seed = false, minDistanceMeters = 0f)) {
             gpsInjector = null
         }
+    }
+
+    /** 车表读数不依赖系统 GPS 回调；停车锚点用最近的巡航位置。 */
+    private fun updateCarSpeed(mps: Float) {
+        val coord = currentLocation()?.coord
+        updateSpeed(mps, coord?.latitude ?: 0.0, coord?.longitude ?: 0.0, authoritative = true)
+    }
+
+    /** 车表与 GPS 经过同一停车判定，速度和停车态在同一拍发布。 */
+    private fun updateSpeed(mps: Float, lat: Double, lng: Double, authoritative: Boolean) {
+        val speed = (mps * 3.6f).coerceAtLeast(0f)
+        val stopped = standstillGate.update(lat, lng, speed, SystemClock.elapsedRealtime(), authoritative)
+        _state.value = _state.value.copy(speedKmh = if (stopped) 0 else speed.toInt(), standstill = stopped)
+    }
+
+    /** 系统与车机原始定位都只在入巡航流时转换一次；引擎坐标已经是 GCJ-02。 */
+    private fun toCruiseFix(location: Location, coarse: Boolean = false): AMapNaviLocation {
+        val gcj = CoordConverter.wgs84ToGcj02(location.latitude, location.longitude)
+        return AMapNaviLocation().apply {
+            coord = com.amap.api.navi.model.NaviLatLng(gcj.lat, gcj.lng)
+            setTime(location.time)
+            locationType = if (coarse) NETWORK_LOCATION else 0
+            accuracy = if (location.hasAccuracy()) location.accuracy else Float.POSITIVE_INFINITY
+            speed = location.speed
+            if (location.hasBearing() && location.speed > 1.4f) {
+                bearing = location.bearing
+                roadBearing = location.bearing
+            }
+        }
+    }
+
+    /** 新鲜精定位能纠正引擎陈旧坐标、网络定位或明显错路；正常道路吸附继续由引擎提供。 */
+    private fun offerGpsFix(source: String, fix: AMapNaviLocation) {
+        if (!isRecent(fix.time)) return
+        val phone = lastPhoneGps?.takeIf { isRecent(it.time) && isPrecise(it) }
+        if (source == "carhw" && !isPrecise(fix) && phone != null) return
+        val current = _location.value
+        val replacesEngine = lastPublishedSource == "engine" && isPrecise(fix) &&
+            current != null && !engineAgreesWithGps(current, fix)
+        if (!fixSource.acceptSystem(SystemClock.elapsedRealtime(), replacesEngine)) return
+        if (replacesEngine) android.util.Log.i("CruiseSession", "engine position disagrees with $source GPS")
+        publishFix(source, fix)
+        FixLog.log(source, fix.coord.latitude, fix.coord.longitude,
+            "acc=${fix.accuracy} type=${fix.locationType}")
+    }
+
+    private fun hasUsableAccuracy(location: Location): Boolean =
+        location.hasAccuracy() && location.accuracy in 0f..40f
+
+    private fun isPrecise(fix: AMapNaviLocation): Boolean =
+        fix.locationType != NETWORK_LOCATION && fix.accuracy in 0f..40f
+
+    private fun engineAgreesWithGps(engine: AMapNaviLocation, gps: AMapNaviLocation): Boolean {
+        val a = engine.coord
+        val b = gps.coord
+        return isRecent(engine.time) && engine.locationType != NETWORK_LOCATION &&
+            haversineMeters(a.latitude, a.longitude, b.latitude, b.longitude) <= 80.0
     }
 
     /** 结束巡航并复位状态。 */
@@ -275,6 +326,8 @@ object CruiseSession {
         speedFromGps = false
         fixSource = CruiseFixSource()
         lastPublishedSource = null
+        lastPhoneGps = null
+        lastEngineFixMs = 0L
         lastFineLocAt = 0L
         limitAnchor = null
         standstillGate.reset()
@@ -374,9 +427,19 @@ object CruiseSession {
     private fun handleEngineFix(listener: SimpleNaviListener, fix: AMapNaviLocation) {
         if (naviListener !== listener) return
         val coord = fix.coord ?: return
-        if (speedFromGps && !fixSource.acceptEngine(android.os.SystemClock.elapsedRealtime())) return
+        if (speedFromGps) {
+            val fixTime = fix.time
+            if (!isRecent(fixTime) || fixTime <= lastEngineFixMs) return
+            lastEngineFixMs = fixTime
+            val gps = CarSensorRelay.location.value?.takeIf { isRecent(it.time) }
+                ?.let { toCruiseFix(it) }?.takeIf(::isPrecise)
+                ?: lastPhoneGps?.takeIf { isRecent(it.time) && isPrecise(it) }
+            if (!fixSource.acceptEngine(SystemClock.elapsedRealtime(),
+                    agreesWithGps = gps == null || engineAgreesWithGps(fix, gps))) return
+        }
         publishFix("engine", fix)
-        com.amapilot.map.FixLog.log("engine", coord.latitude, coord.longitude, "spd=${fix.speed}")
+        FixLog.log("engine", coord.latitude, coord.longitude,
+            "spd=${fix.speed} type=${fix.locationType} age=${System.currentTimeMillis() - fix.time}ms")
     }
 
     private fun updateCameras(cameras: Array<AMapNaviTrafficFacilityInfo>?) {
@@ -421,6 +484,8 @@ object CruiseSession {
 
     /** fix 新鲜度判定（纳秒）：超过此龄的 fix（seed 回放的 lastKnown）不参与车速。 */
     private const val SPEED_FRESH_NS = 3_000_000_000L
+    private const val POSITION_FRESH_MS = 5_000L
+    private const val NETWORK_LOCATION = 1
 
     /**
      * 限速棘轮的过期保护（米）：距拿到限速值的锚点超过此距离即清零。Aimless 回调

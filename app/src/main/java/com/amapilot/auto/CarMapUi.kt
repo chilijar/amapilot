@@ -165,6 +165,10 @@ fun CarMapOverlay(
     val routeSel by CarMapControl.routeSelect.collectAsState()
     // 搜索状态 pill（算路中/搜索中反馈）
     val searchStatus by CarMapControl.searchStatus.collectAsState()
+    // 导航中选路面板打开 = 从当前位重算（naviPaths 原点锚定不随行驶刷新）；
+    // 重算期间面板行仍是旧数据，pill 提示等待算路回调落地刷新。
+    val reroutePending by com.amapilot.navigation.NaviSession.recalculating.collectAsState()
+    val reroutePill = if (routeSel != null && reroutePending) "重新算路中…" else null
     // 退场动画快照：exit 期间 navi/cruise 已 null，!! 会 NPE；留住最后非空值
     var lastNavi by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(navi)
@@ -183,7 +187,7 @@ fun CarMapOverlay(
     if (speedNow != null) lastSpeed = speedNow
     val naviActive = navi != null
     // 全览态：显示「返回导航视角」胶囊
-    val overview by CarMapControl.overviewActive.collectAsState()
+    val showReturnToNavigation by CarMapControl.followPaused.collectAsState()
     val g = CarUiGeometry
     // 转向卡 UI 缩放：宿主 dpi 补偿（<160 时对齐模拟器表面像素观感）/ 真车手动
     // 覆盖（amapilot_car_ui_scale，10s 缓存）；见 carUiScale KDoc
@@ -216,8 +220,9 @@ fun CarMapOverlay(
 
         // ── 搜索入口 = 宿主 rail 搜索 chip（旋钮/触摸共通道）；此处只留状态 pill ──
 
-        // ── 搜索状态 pill（算路中…/搜索中… 反馈；顶部水平居中） ──
-        if (searchStatus != null) {
+        // ── 搜索状态 pill（算路中…/搜索中…/重新算路中… 反馈；顶部水平居中） ──
+        val pillText = searchStatus ?: reroutePill
+        if (pillText != null) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = c.bg,
@@ -231,7 +236,7 @@ fun CarMapOverlay(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        searchStatus!!,
+                        pillText!!,
                         color = c.textSecondary,
                         fontSize = 12.sp,
                         maxLines = 1
@@ -308,7 +313,7 @@ fun CarMapOverlay(
 
         // ── 全览返回胶囊（底部水平居中；点击/空点地图/⌖/再按⛶ 均返回导航视角） ──
         AnimatedVisibility(
-            visible = overview && navi != null && routeSel == null,
+            visible = showReturnToNavigation && navi != null && routeSel == null,
             enter = fadeIn(androidx.compose.animation.core.tween(220)) + slideInVertically(androidx.compose.animation.core.tween(220)) { it / 4 },
             exit = fadeOut(androidx.compose.animation.core.tween(160)) + slideOutVertically(androidx.compose.animation.core.tween(160)) { it / 4 }
         ) {

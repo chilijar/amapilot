@@ -158,7 +158,12 @@ app/src/main/java/com/amapilot/
   `selectRouteId` 返回 true 但引导流不换（归属过滤丢 info = UI 冻结）；`selectMainPathID`
   无论新旧集合都只发一拍数据后引导流停死。recalculate 起点重锚车位、流持续活跃；
   `NaviSession.selectRoute` 已改走此通道，pathId 降级为换路意图。结果几乎相同
-  （len<5% 且 time<10%）或选项 <2 时自动轮换策略再算一次。**导航前** `selectRouteId`
+  （len<5% 且 time<10%）或选项 <2 时自动轮换策略再算一次。**导航中打开选路面板**
+  （`toggleRouteSelect`）同样先 `recalculate`：naviPaths 原点锚定、行驶中不刷新，
+  面板初始行是出发时数据 → 重算回调（`onCalculateRouteSuccess`→`importRouteOptions`
+  →`routeOptions` 流）落地后行/线自动刷成车位锚定的新选项，等待期 CarMapUi 出
+  「重新算路中…」pill；副作用 = 只浏览后取消也会落到当前位重算的推荐路线
+  （SDK 无「只看不换」通道，接受）。**导航前** `selectRouteId`
   正常生效（预导航流程走 start 的 initialPathId）。naviPaths 的 allLength 行驶中不刷新
   （原点锚定）。
 - **`calculateDriveRoute` 参数顺序陷阱**：3 参重载 `(to, wayPoints, strategy)`（无起点，

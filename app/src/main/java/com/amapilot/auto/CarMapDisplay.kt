@@ -53,9 +53,6 @@ private const val ANCHOR_SERVO_GAIN = 0.2f
 // 取景中心避让（mapCenterY）按 [aheadPx]（分数×屏高）计算：车横向与底部卡片
 // 不重叠（信息卡 x<360 / 车速环 x>640，车 x≈中心）。
 
-/** 手动拖拽累计超过此屏幕像素数 → 平滑切 2D 正上视角（Google Maps 行为）。 */
-private const val PAN_FLATTEN_PX = 60f
-
 /** 全览/选路做边界拟合时，在可见区内缩之外再加的留白（px）。 */
 private const val OVERVIEW_PADDING = 80
 
@@ -416,13 +413,19 @@ object CarMapControl {
             exitRouteSelect()
             return
         }
-        // 打开即从引擎重导入：naviPaths 随行驶刷新，面板基于当前剩余行程
+        // 打开即从引擎重导入（立刻有行可看）；导航中 naviPaths 原点锚定、行驶中
+        // 不刷新 → 同时从当前位重算，算路回调落地后行/线刷新为车位锚定的新选项
+        // （recalculating pill 作等待反馈，见 CarMapUi）。
         com.amapilot.navigation.NaviSession.refreshRouteData()
         com.amapilot.navigation.NaviSession.dumpRouteStatePublic("select-opened")
         val rows = buildRouteSelOptions()
         if (rows == null) {
             Log.i(TAG, "route select: no alternatives")
             return
+        }
+        if (com.amapilot.navigation.NaviSession.isActive) {
+            Log.i(TAG, "route select open -> recalculate from current position")
+            com.amapilot.navigation.NaviSession.recalculate()
         }
         previewRouteId.value = null
         routeSelect.value = rows
@@ -561,7 +564,7 @@ object CarMapControl {
                 }
             }
             // 全览态：胶囊命中 或 地图空点 = 返回导航视角
-            if (overviewActive.value) {
+            if (followPaused.value) {
                 val pillX = g.overviewPillX(m)
                 val pillTop = g.overviewPillTop(m)
                 if (xd in pillX..(pillX + g.OVERVIEW_PILL_W) &&
@@ -613,16 +616,16 @@ object CarMapControl {
         maneuverRemainMeters: Float = Float.MAX_VALUE,
         holdHeading: Boolean = false,
         stopped: Boolean = false,
+        relocalized: Boolean = false,
     ) {
         presentation?.moveCamera(
             latitude, longitude, bearing, speedKmh, maneuverRemainMeters,
-            holdHeading = holdHeading, stopped = stopped
+            holdHeading = holdHeading, stopped = stopped, relocalized = relocalized
         )
     }
 
     /** 宿主手势：拖动（拖偏 = 跟随暂停，FOLLOW 态 toggle 变回正语义）。 */
     fun scrollBy(dx: Float, dy: Float) {
-        followPaused.value = true
         presentation?.scrollBy(dx, dy)
     }
 
@@ -1158,7 +1161,7 @@ class CarMapPresentation(
             // 取景中心对齐可见区（副窗口态下不是表面中心）
             applyViewportCenter(CarMapControl.metrics.value)
             // 首帧定位：会话位置/系统 lastKnown(GCJ) 兜底，消灭"先北京默认中心再跳回"
-            (liveFollowFix() ?: initialFix)?.let { fix ->
+            liveFollowFix()?.let { fix ->
                 moveCamera(fix.lat, fix.lng, fix.bearing, fix.speedKmh, fix.maneuverRemain)
             }
             redrawRoute()
@@ -1220,8 +1223,9 @@ class CarMapPresentation(
         // 网络定位与实时 GPS 交错会 km 级回跳；>300m 且 <10s 丢弃，连丢 3 次放行
         map.setOnMyLocationChangeListener { loc ->
             if (loc != null &&
-                !NaviSession.isActive &&
+                surfaceAttached && !NaviSession.isActive &&
                 !com.amapilot.navigation.CruiseSession.isActive &&
+                System.currentTimeMillis() - loc.time in 0L..5_000L &&
                 // 预导航选路态：空闲 GPS 锚定会每 10s 把全览取景拽回车位街道级
                 // （打断 refit 动画 = 选路屏无全览/无路线图形）
                 CarMapControl.routeSelect.value == null && CarMapControl.searchStatus.value == null
@@ -1516,28 +1520,13 @@ class CarMapPresentation(
 
     /** 当前巡航箭头坐标，与算路使用同一 GCJ-02 基准；没有新鲜巡航画面则由会话兜底。 */
     internal fun displayedCruisePosition(): LatLng? {
-        if (!surfaceAttached || !mapLoaded || !CarMapControl.carSessionActive.value ||
+        if (com.amapilot.navigation.CruiseSession.currentLocation() == null ||
+            !surfaceAttached || !mapLoaded || !CarMapControl.carSessionActive.value ||
             lastCruiseFrameAt == 0L || SystemClock.elapsedRealtime() - lastCruiseFrameAt > 3_000L
         ) return null
         return arrowMarker?.position
     }
 
-    /** 最佳已知位置：会话位置（导航/巡航）优先，系统 lastKnown(GCJ) 兜底。
-     *  会话须按 isActive 门控——stop 后 StateFlow 残留断开前旧值，直接取会
-     *  复现「位置退回导航开始位置」（与 [liveFollowFix] 同规则）。 */
-    private fun bestKnownPosition(): LatLng? {
-        val nav = if (NaviSession.isActive) NaviSession.location.value?.coord else null
-        if (nav != null) return LatLng(nav.latitude, nav.longitude)
-        val cruise = if (com.amapilot.navigation.CruiseSession.isActive) {
-            com.amapilot.navigation.CruiseSession.location.value?.coord
-        } else {
-            null
-        }
-        if (cruise != null) return LatLng(cruise.latitude, cruise.longitude)
-        return runCatching {
-            com.amapilot.map.SystemLocations.lastKnownGcj(context)
-        }.getOrNull()
-    }
     private var lastLoggedZoom = -99f
     private var lastLoggedTilt = -1f
     private var manualZoomUntilMs = 0L
@@ -1623,11 +1612,12 @@ class CarMapPresentation(
         smoothMs: Long = 0L,
         holdHeading: Boolean = false,
         stopped: Boolean = false,
+        relocalized: Boolean = false,
     ) {
         // 跳变过滤（全来源）：多 provider 与缓存/网络定位交错会造成 km 级回跳
         // （箭头瞬移 + 航向翻转）；10s 内 >300m 丢弃，连丢 3 次放行真实重定位
         val now = android.os.SystemClock.elapsedRealtime()
-        if (lastLat != 0.0 && lastPosTimeMs != 0L) {
+        if (!relocalized && lastLat != 0.0 && lastPosTimeMs != 0L) {
             val dt = now - lastPosTimeMs
             val mLat = (latitude - lastLat) * 111_320.0
             val mLng = (longitude - lastLng) * 111_320.0 *
@@ -1764,7 +1754,8 @@ class CarMapPresentation(
         // 勿用表面高——竖屏底部真遮挡下表面基准把锚点沉进媒体卡后面）
         val aheadPx = CarUiGeometry.aheadPx(CarMapControl.metrics.value).toFloat()
         // 从当前相机中心向下测量车锚点，不把拖偏后的离屏车位送进逆投影。
-        if (stopped && !justStopped && now >= viewportSettleUntilMs && smoothMs <= 0L &&
+        val positionChanged = latitude != prevLat || longitude != prevLng
+        if (stopped && !justStopped && !positionChanged && now >= viewportSettleUntilMs && smoothMs <= 0L &&
             zoom == issuedZoom && tilt == issuedTilt && b == issuedBearing && northUp == issuedNorthUp
         ) {
             // 动画落定后再同步实际朝向；位置不变时不会重启动画。
@@ -1817,9 +1808,10 @@ class CarMapPresentation(
         issuedTilt = tilt
         // 跟随态：用引擎实际相机 bearing 解算箭头角（勿用下发目标 b——见 updateArrow
         // KDoc：动画中断/断流时两者脱节，箭头会按“相机已到位”渲染而错向甚至反向）
-        val reanchorCruise = cruise && meterBetween(cam.target, LatLng(aheadLat, aheadLng)) > 300.0
+        val reanchorCruise = cruise &&
+            (relocalized || meterBetween(cam.target, LatLng(aheadLat, aheadLng)) > 300.0)
         updateArrow(a, latitude, longitude, wantB, if (reanchorCruise) b else cam.bearing,
-            snap = justStopped || reanchorCruise)
+            snap = justStopped || reanchorCruise || (stopped && positionChanged))
         val update = CameraUpdateFactory.newCameraPosition(
             CameraPosition(LatLng(aheadLat, aheadLng), zoom, tilt, b)
         )
@@ -2026,7 +2018,6 @@ class CarMapPresentation(
     }
 
     private var panAccumPx = 0f
-    private var panFlattened = false
 
     /** 上次全览取景时的剩余弧长（米；-1 = 取的是全程/无投影）。 */
     private var overviewFitRemain = -1.0
@@ -2050,31 +2041,27 @@ class CarMapPresentation(
         showOverview()
     }
 
+    /** 宿主 scroll distance 与手指位移反向；从实际相机锚点逆投影，保留当前航向和俯仰。 */
     fun scrollBy(dx: Float, dy: Float) {
-        if (!mapLoaded) return
-        val a = aMap ?: return
-        follow = false // 用户拖动：暂停跟随，定位按钮可回正
-        // 手势续期：闲置满 [USER_CAM_IDLE_MS] 自动回正（或随时点回中钮）
-        userCamLastGestureMs = android.os.SystemClock.elapsedRealtime()
-        a.moveCamera(CameraUpdateFactory.scrollBy(dx, dy))
-        // 累计拖拽超阈值：400ms 平滑切 2D 正上并点亮「返回导航视角」胶囊；
-        // panFlattened 每轮拖拽只触发一次（recenter 复位）
-        panAccumPx += kotlin.math.abs(dx) + kotlin.math.abs(dy)
-        if (!panFlattened && panAccumPx > PAN_FLATTEN_PX) {
-            panFlattened = true
-            val cam = a.cameraPosition
-            Log.i(
-                TAG, "pan flatten: tilt ${cam.tilt}->0 bearing ${cam.bearing}->0 " +
-                    "accum=${panAccumPx.toInt()}px"
-            )
-            a.animateCamera(
-                CameraUpdateFactory.newCameraPosition(
-                    CameraPosition(cam.target, cam.zoom, 0f, 0f)
-                ),
-                400L, null
-            )
-            CarMapControl.overviewActive.value = true
+        if (!mapLoaded || !dx.isFinite() || !dy.isFinite() || (dx == 0f && dy == 0f)) return
+        val map = aMap ?: return
+        if (userCamLastGestureMs == 0L) {
+            map.stopAnimation()
+            centerAnim?.cancel()
         }
+        follow = false
+        CarMapControl.followPaused.value = true
+        userCamLastGestureMs = SystemClock.elapsedRealtime()
+        panAccumPx += kotlin.math.abs(dx) + kotlin.math.abs(dy)
+
+        val camera = map.cameraPosition
+        val projection = map.projection
+        val anchor = projection.toScreenLocation(camera.target)
+        val target = projection.fromScreenLocation(android.graphics.Point(
+            anchor.x + kotlin.math.round(dx / mapViewScale).toInt(),
+            anchor.y + kotlin.math.round(dy / mapViewScale).toInt(),
+        )) ?: return
+        map.moveCamera(CameraUpdateFactory.newLatLng(target))
     }
 
     /** 手动缩放：跟随态由同一相机更新位置和缩放，拖偏态保留当前取景中心。 */
@@ -2397,10 +2384,9 @@ class CarMapPresentation(
         manualZoomUntilMs = 0L
         userCamLastGestureMs = 0L
         panAccumPx = 0f
-        panFlattened = false
         if (lastLat == 0.0 && lastLng == 0.0) {
             // Surface 重建后的新实例还没有定位历史：取会话/系统 lastKnown
-            val fb = bestKnownPosition()
+            val fb = liveFollowFix()?.let { LatLng(it.lat, it.lng) }
             Log.i(TAG, "recenterToLast fallback=$fb")
             if (fb != null) {
                 lastLat = fb.latitude
@@ -2463,7 +2449,7 @@ class CarMapPresentation(
      *  重 bind 重建 CarAppService）时新 Presentation 的 lastLat=0 干脆不刷，旧画面要
      *  挂到新屏 ticker 首拍（还有 1.5s 启动延迟）才跳 = 真车「回到断开前位置再跳
      *  到当前位置」的根因。活位置优先级：导航/巡航会话（进程级，断开期间仍在跑）
-     *  → AA 车机 GPS（[CarSensorRelay]，WGS84）→ 冻结位兜底。 */
+     *  → AA 车机 GPS（[CarSensorRelay]，WGS84）→ 新鲜的系统缓存。 */
     fun onSurfaceReattached() {
         surfaceAttached = true
         if (!CarMapControl.phoneForeground) resumeRendering()
@@ -2474,11 +2460,17 @@ class CarMapPresentation(
                 // 规则把吸附拍丢掉——高速短断连可超阈值）
                 posSkipStreak = 0
                 lastPosTimeMs = 0L
-                moveCamera(live.lat, live.lng, live.bearing, live.speedKmh, live.maneuverRemain)
+                moveCamera(live.lat, live.lng, live.bearing, live.speedKmh, live.maneuverRemain,
+                    relocalized = true)
                 Log.i(TAG, "reattach snap to live fix (${live.lat},${live.lng})")
-            } else if (lastLat != 0.0 || lastLng != 0.0) {
-                // 无会话/车源可取（空闲态）：用最近解算航向（传 0 会把视角甩回正北）
-                moveCamera(lastLat, lastLng, lastHeading, lastSpeedKmh)
+            } else {
+                // 保留底图视角，等新一拍定位；旧箭头不能在重连时冒充当前位置。
+                arrowMarker?.remove()
+                arrowMarker = null
+                lastLat = 0.0
+                lastLng = 0.0
+                lastPosTimeMs = 0L
+                lastIdleFix = null
             }
         }
         Log.i(TAG, "presentation reattached, rendering=${!CarMapControl.phoneForeground}")
@@ -2486,14 +2478,13 @@ class CarMapPresentation(
 
     /** 重连吸附位（与 ticker 同源语义）：**活跃**会话位置（GCJ，断开期间持续更新；
      *  须按 isActive 门控——stop 后 StateFlow 残留断开前旧值，直接取会复现「回旧
-     *  位再跳当前」）→ 车机 GPS（WGS84 → GCJ-02，relay 保证新鲜度）→ 系统
-     *  lastKnown（GCJ）→ null。 */
+     *  位再跳当前」）→ 新鲜车机 GPS（WGS84 → GCJ-02）→ 新鲜且精确的系统缓存。 */
     private fun liveFollowFix(): FollowFix? {
         val navi = NaviSession.isActive
         val cruise = com.amapilot.navigation.CruiseSession.isActive
         val loc = when {
             navi -> NaviSession.location.value
-            cruise -> com.amapilot.navigation.CruiseSession.location.value
+            cruise -> com.amapilot.navigation.CruiseSession.currentLocation()
             else -> null
         }
         if (loc?.coord != null) {
@@ -2516,7 +2507,9 @@ class CarMapPresentation(
             }
             return FollowFix(c.latitude, c.longitude, bearing, speedKmh, maneuverRemain)
         }
-        CarSensorRelay.location.value?.let { fix ->
+        CarSensorRelay.location.value?.takeIf {
+            System.currentTimeMillis() - it.time in 0L..5_000L
+        }?.let { fix ->
             val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
                 fix.latitude, fix.longitude
             )
@@ -2527,7 +2520,7 @@ class CarMapPresentation(
         // 会话 StateFlow 冻结在断开前位置（P1），而手机 GPS 期间仍在走（lastKnown=
         // 当前位 P2）。取 stale 会话值会精确复现「回旧位再跳当前」。
         runCatching {
-            com.amapilot.map.SystemLocations.lastKnownGcj(context)
+            com.amapilot.map.SystemLocations.lastKnownGcj(context, maxAgeMs = 5_000L)
         }.getOrNull()?.let { gcj ->
             return FollowFix(gcj.latitude, gcj.longitude, lastHeading, lastSpeedKmh, Float.MAX_VALUE)
         }
@@ -2648,6 +2641,8 @@ class CarMapPresentation(
 
     private fun applyViewportCenter(m: CarScreenMetrics) {
         if (CarMapControl.routeSelect.value != null) return
+        // 拖图时宿主工具条显隐不能移动相机锚点；Surface 改尺寸仍需初始化锚点。
+        if (!follow && userCamLastGestureMs != 0L && appliedCenterX >= 0) return
         val a = aMap ?: return
         val g = CarUiGeometry
         val cx = g.mapCenterX(m, overlayColumnWidth(m))

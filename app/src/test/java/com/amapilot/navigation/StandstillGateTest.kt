@@ -122,6 +122,16 @@ class StandstillGateTest {
         assertTrue("车表速度 0 = 轮子不转，GPS 游走不得破坏停车判定", stopped)
     }
 
+    @Test
+    fun persistentThreePointNineFromCarSpeedSettlesAtStandstill() {
+        val gate = StandstillGate()
+        assertFalse(gate.update(31.0, 121.0, 3.9f, t0, authoritative = true))
+        assertFalse(gate.update(31.0, 121.0, 3.9f, t0 + 1_999L, authoritative = true))
+        assertTrue(gate.update(31.0, 121.0, 3.9f, t0 + 2_000L, authoritative = true))
+        assertTrue(gate.update(31.0, 121.0, 3.9f, t0 + 3_000L, authoritative = true))
+        assertFalse(gate.update(31.0, 121.0, 4f, t0 + 4_000L, authoritative = true))
+    }
+
     /** 车表路径：轮速 ≥4km/h 立即退出（蠕行可见，无 EMA 滞后）。 */
     @Test
     fun carSpeedPathExitsImmediatelyOnWheelMotion() {

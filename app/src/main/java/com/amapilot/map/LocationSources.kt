@@ -82,7 +82,12 @@ object SystemLocations {
      * @return 是否至少注册成功一个 provider
      */
     @android.annotation.SuppressLint("MissingPermission")
-    fun request(context: Context, listener: LocationListener, seed: Boolean = true): Boolean {
+    fun request(
+        context: Context,
+        listener: LocationListener,
+        seed: Boolean = true,
+        minDistanceMeters: Float = 1f,
+    ): Boolean {
         if (!hasLocationPermission(context)) return false
         val lm =
             context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -116,7 +121,7 @@ object SystemLocations {
                     }
             }
             runCatching {
-                lm.requestLocationUpdates(provider, 1000L, 1f, listener, context.mainLooper)
+                lm.requestLocationUpdates(provider, 1000L, minDistanceMeters, listener, context.mainLooper)
                 registered = true
             }
         }
@@ -126,15 +131,23 @@ object SystemLocations {
     /** 取最新 lastKnownLocation 并转 GCJ-02（切屏相机预设用，避免先跳引擎默认
      *  北京再跳回的闪变）。权限守卫同 [request]。 */
     @android.annotation.SuppressLint("MissingPermission")
-    fun lastKnownGcj(context: Context): com.amap.api.maps.model.LatLng? {
+    fun lastKnownGcj(context: Context, maxAgeMs: Long? = null): com.amap.api.maps.model.LatLng? {
         if (!hasLocationPermission(context)) return null
         val lm =
             context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val providers = runCatching { lm.getProviders(true) }.getOrDefault(emptyList())
             .filter { it != LocationManager.PASSIVE_PROVIDER }
-        val best = providers.mapNotNull { p ->
+        val nowNs = android.os.SystemClock.elapsedRealtimeNanos()
+        val candidates = providers.mapNotNull { p ->
             runCatching { lm.getLastKnownLocation(p) }.getOrNull()
-        }.maxByOrNull { it.time } ?: return null
+        }
+        val best = if (maxAgeMs == null) {
+            candidates.maxByOrNull { it.time }
+        } else {
+            candidates.filter { nowNs - it.elapsedRealtimeNanos in 0L..maxAgeMs * 1_000_000L }
+                .filter { it.hasAccuracy() && it.accuracy <= 40f }
+                .maxByOrNull { it.elapsedRealtimeNanos }
+        } ?: return null
         val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
             best.latitude, best.longitude
         )

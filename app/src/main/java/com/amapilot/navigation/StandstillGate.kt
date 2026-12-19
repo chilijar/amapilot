@@ -12,8 +12,8 @@ import kotlin.math.hypot
  *
  * **速度证据优先级 = 车表原始速度（轮速/脉冲）→ 引擎/GPS 速度**：
  * - **车表路径**（`authoritative=true`，[com.amapilot.auto.CarSensorRelay.speedMps]
- *   活跃时）：轮速停车恒 0、无噪声，原始值即判据——紧迟滞（< [AUTH_ENTER_KMH]
- *   持续 [confirmMs] 进入、≥ [AUTH_EXIT_KMH] 退出）+ 确认期防让行/点刹瞬时
+ *   活跃时）：部分盒子停车仍回报 3.x km/h，按原始值做低速确认——低速门槛（< [AUTH_MOTION_KMH]
+ *   持续 [confirmMs] 进入、≥ [AUTH_MOTION_KMH] 立即退出）+ 确认期防让行/点刹瞬时
  *   零速翻转。**不做锚点逃逸**：轮速无"噪声掩盖低速蠕行"的盲区，且静止 GPS
  *   游走会误触逃逸；
  * - **引擎/GPS 路径**（兜底：车表逐车型可用性不齐——很多车 UNIMPLEMENTED，
@@ -36,7 +36,7 @@ class StandstillGate(
     private val anchorEscapeM: Double = 15.0,
     /** 停车确认时长（ms）：低速/零速状态须持续本时长才冻结（车表路径同样
      *  适用——防让行/点刹等瞬时零速翻转）。 */
-    private val confirmMs: Long = 2_000L,
+    private val confirmMs: Long = CONFIRM_MS,
     /** EMA 上升系数（速度增大方向）：起步快速跟上。 */
     private val emaUpAlpha: Float = 0.7f,
     /** EMA 下降系数（速度减小方向）：静止噪声段平稳下行。 */
@@ -55,7 +55,7 @@ class StandstillGate(
      * 喂一帧位置+速度（导航态 = NaviInfo 节拍 + 最近 fix；巡航态 = GPS fix）。
      *
      * @param authoritative 本帧速度为车表原始值（轮速，m/s×3.6 且夹 ≥0）：原始值
-     *   即判据（紧迟滞），跳过锚点逃逸——静止 GPS 游走反会误触逃逸
+     *   即判据，跳过锚点逃逸——静止 GPS 游走反会误触逃逸
      * @return 当前 [stopped]
      */
     fun update(
@@ -66,12 +66,13 @@ class StandstillGate(
         authoritative: Boolean = false,
     ): Boolean {
         if (authoritative) {
+            speedEma = Float.NaN
             // 锚点仍逐帧刷新：车表通道断供回落引擎/GPS 路径时锚不过期
             anchorLat = lat
             anchorLng = lng
             if (stopped) {
-                if (speedKmh >= AUTH_EXIT_KMH) stopped = false
-            } else if (speedKmh < AUTH_ENTER_KMH) {
+                if (speedKmh >= AUTH_MOTION_KMH) stopped = false
+            } else if (speedKmh < AUTH_MOTION_KMH) {
                 if (candSinceMs == 0L) {
                     candSinceMs = nowMs
                 } else if (nowMs - candSinceMs >= confirmMs) {
@@ -135,10 +136,8 @@ class StandstillGate(
     }
 
     companion object {
-        /** 车表路径：进入停车态的轮速上限（km/h，持续 [confirmMs]）。 */
-        const val AUTH_ENTER_KMH = 3f
-
-        /** 车表路径：退出停车态的轮速下限（km/h）。 */
-        const val AUTH_EXIT_KMH = 4f
+        /** 低于 4 km/h 持续确认才归零；读数达到 4 km/h 时立即显示车速。 */
+        internal const val AUTH_MOTION_KMH = 4f
+        internal const val CONFIRM_MS = 2_000L
     }
 }

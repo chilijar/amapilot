@@ -28,4 +28,19 @@ class CruiseFixSourceTest {
         assertTrue(source.acceptEngine(5_000))
         assertFalse(source.acceptSystem(5_010))
     }
+
+    @Test
+    fun preciseGpsReplacesWrongRoadAndEngineMustRecoverContinuously() {
+        val source = CruiseFixSource()
+        assertTrue(source.acceptEngine(1_000))
+        assertTrue(source.acceptSystem(1_500, replacesEngine = true))
+        assertFalse(source.acceptEngine(2_000))
+        assertFalse(source.acceptEngine(3_000))
+        assertFalse(source.acceptEngine(4_000, agreesWithGps = false))
+        for (now in 5_000L..8_000L step 1_000) {
+            assertFalse(source.acceptEngine(now))
+            assertTrue(source.acceptSystem(now + 10))
+        }
+        assertTrue(source.acceptEngine(9_000))
+    }
 }

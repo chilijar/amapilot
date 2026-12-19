@@ -31,7 +31,7 @@ object CarRouteStarter {
         val cruising = CruiseSession.isActive
         val shownOrigin = if (cruising) CarMapControl.presentation?.displayedCruisePosition() else null
         val sessionFix = when {
-            cruising -> CruiseSession.location.value
+            cruising -> CruiseSession.currentLocation()
             NaviSession.isActive -> NaviSession.location.value
             else -> null
         }

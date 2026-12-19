@@ -181,9 +181,9 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
             // （更密会反复重播宿主入场动画）
             if (navi && ++cardTick % 20 == 0) invalidate()
             // 相机跟随（3D）：导航看 NaviSession，巡航看 CruiseSession；
-            val loc = if (NaviSession.isActive) NaviSession.location.value
-                else CruiseSession.location.value
+            val loc = if (navi) NaviSession.location.value else CruiseSession.currentLocation()
             val coord = loc?.coord
+            if (cruise && !navi && coord == null) smoothValid = false
             if (coord != null) {
                 // 速度取归一化状态流（km/h）；AMapNaviLocation.speed 单位混杂不可用
                 val speedKmh = when {
@@ -290,22 +290,27 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                 }
                 lastFrameMs = nowMs
                 var smoothErrM = 0.0
+                var cruiseRelocalized = false
+                val preciseGps = loc.locationType == 0 && loc.accuracy in 0f..40f
                 if (!smoothValid) {
                     smoothValid = true
                     smoothLat = frameLat
                     smoothLng = frameLng
-                } else if (!stopped) {
+                } else if (!stopped || freeCruise) {
                     val eLat = (frameLat - smoothLat) * 111_320.0
                     val eLng = (frameLng - smoothLng) * 111_320.0 *
                         kotlin.math.cos(Math.toRadians(smoothLat))
                     val errM = kotlin.math.hypot(eLat, eLng)
                     smoothErrM = errM
                     when {
-                        errM > DR_SMOOTH_SNAP_M -> {
+                        errM > DR_SMOOTH_SNAP_M &&
+                            (!stopped || preciseGps) -> {
+                            // 停车时仍允许新鲜精定位纠正重连时冻结的错误锚点。
+                            cruiseRelocalized = freeCruise && preciseGps
                             smoothLat = frameLat
                             smoothLng = frameLng
                         }
-                        errM > 0.1 -> {
+                        !stopped && errM > 0.1 -> {
                             // 速率 = 基础 + 车速×1.0：稳态与目标同速锁定，修正按富余速率吸收
                             val rate = DR_SMOOTH_BASE_RATE_MS + stateMs
                             val f = kotlin.math.min(errM, (rate * dtFrame).toDouble()) / errM
@@ -332,7 +337,8 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                 if (freeCruise) cruiseCameraSpeedKmh = cameraSpeedKmh
                 CarMapControl.moveCamera(
                     smoothLat, smoothLng, bearing, cameraSpeedKmh,
-                    parkedManeuverRemain ?: maneuverRemain, holdHeading = holdHeading, stopped = stopped
+                    parkedManeuverRemain ?: maneuverRemain, holdHeading = holdHeading, stopped = stopped,
+                    relocalized = cruiseRelocalized
                 )
             }
             // 重注册（幂等）：**仅在尚未收到 Surface 时**每 10s 重试——注册会触发
