@@ -165,10 +165,7 @@ fun CarMapOverlay(
     val routeSel by CarMapControl.routeSelect.collectAsState()
     // 搜索状态 pill（算路中/搜索中反馈）
     val searchStatus by CarMapControl.searchStatus.collectAsState()
-    // 导航中选路面板打开 = 从当前位重算（naviPaths 原点锚定不随行驶刷新）；
-    // 重算期间面板行仍是旧数据，pill 提示等待算路回调落地刷新。
-    val reroutePending by com.amapilot.navigation.NaviSession.recalculating.collectAsState()
-    val reroutePill = if (routeSel != null && reroutePending) "重新算路中…" else null
+    val routeSelectStatus by CarMapControl.routeSelectStatus.collectAsState()
     // 退场动画快照：exit 期间 navi/cruise 已 null，!! 会 NPE；留住最后非空值
     var lastNavi by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(navi)
@@ -221,7 +218,7 @@ fun CarMapOverlay(
         // ── 搜索入口 = 宿主 rail 搜索 chip（旋钮/触摸共通道）；此处只留状态 pill ──
 
         // ── 搜索状态 pill（算路中…/搜索中…/重新算路中… 反馈；顶部水平居中） ──
-        val pillText = searchStatus ?: reroutePill
+        val pillText = searchStatus ?: routeSelectStatus
         if (pillText != null) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -236,7 +233,7 @@ fun CarMapOverlay(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        pillText!!,
+                        pillText,
                         color = c.textSecondary,
                         fontSize = 12.sp,
                         maxLines = 1

@@ -7,6 +7,21 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.30.3] - 2026-12-20
+
+### Fixed
+
+- Android Auto calculates alternatives from the current position without
+  changing active guidance when the route picker opens. Previewing a route or
+  backing out keeps the current route.
+- The route picker shows the current route's remaining distance and time and
+  merges matching alternatives into it. Recommended alternatives are labeled
+  without being preselected. Confirming an alternative starts the chosen route.
+
+### Still to check on a real car
+
+- Guidance continuity after confirming a route switch during live navigation.
+
 ## [0.30.2] - 2026-12-19
 
 ### Fixed

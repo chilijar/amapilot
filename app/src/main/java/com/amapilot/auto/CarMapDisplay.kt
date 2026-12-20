@@ -25,6 +25,9 @@ import com.amap.api.maps.model.MyLocationStyle
 import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
 import com.amapilot.map.carAwareGpsSource
+import com.amapilot.navigation.ActiveDrivePreview
+import com.amapilot.navigation.PlannedRoute
+import com.amapilot.navigation.matches
 import com.amapilot.navigation.AutoZoom
 import com.amapilot.navigation.RouteEdge
 import com.amapilot.navigation.RouteRoad
@@ -60,9 +63,6 @@ private const val OVERVIEW_PADDING = 80
 private const val OVERVIEW_REFIT_FRAC = 0.5
 private const val ROUTE_SEL_PADDING_DP = 48
 private const val ROUTE_SEL_LANDSCAPE_PADDING_DP = 64
-
-/** 选路路径按车位截断时向前多留的顶点数（视觉衔接，线头略压在车位后方）。 */
-private const val TRIM_BACK_POINTS = 2
 
 /** 路线颜色（Google 蓝，与手机端 TbtScreen 一致）。 */
 private val ROUTE_COLOR = android.graphics.Color.rgb(0x1A, 0x73, 0xE8)
@@ -265,7 +265,7 @@ object CarMapControl {
     val carConnected = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     /** 跟随本次算路结果的 SDK 道路属性与绘制快照。 */
-    internal var preNavRoads: Map<Int, Map<RouteEdge, RouteRoad>> = emptyMap()
+    internal var selectionRoads: Map<Int, Map<RouteEdge, RouteRoad>> = emptyMap()
     internal val selectGraphics = kotlinx.coroutines.flow.MutableStateFlow<RouteSelectGraphics?>(null)
 
     /** 相机变化计数（自绘选路层逐帧重投影触发）。 */
@@ -313,7 +313,7 @@ object CarMapControl {
         destName: String?,
         roads: Map<Int, Map<RouteEdge, RouteRoad>>,
     ) {
-        preNavRoads = roads
+        selectionRoads = roads
         preNavDest = dest
         preNavDestName = destName
         preNavSelectMode = true
@@ -406,64 +406,66 @@ object CarMapControl {
         flashAction("waypoint")
     }
 
-    /** 选路模式开关（"其他路线"钮/顶栏图标）：展开 = 备选线 + 2D 北向上全程视野 +
-     *  差异面板；再点收起。 */
-    fun toggleRouteSelect() {
+    private var activeDrivePreview: ActiveDrivePreview? = null
+    private var independentRoutes: com.amap.api.navi.model.AMapNaviPathGroup? = null
+    private var previewJob: kotlinx.coroutines.Job? = null
+    internal val routeSelectStatus = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    /** Keep current guidance while obtaining candidates for the selection screen. */
+    fun toggleRouteSelect(scope: CoroutineScope) {
         if (routeSelect.value != null) {
             exitRouteSelect()
             return
         }
-        // 打开即从引擎重导入（立刻有行可看）；导航中 naviPaths 原点锚定、行驶中
-        // 不刷新 → 同时从当前位重算，算路回调落地后行/线刷新为车位锚定的新选项
-        // （recalculating pill 作等待反馈，见 CarMapUi）。
-        com.amapilot.navigation.NaviSession.refreshRouteData()
-        com.amapilot.navigation.NaviSession.dumpRouteStatePublic("select-opened")
-        val rows = buildRouteSelOptions()
-        if (rows == null) {
-            Log.i(TAG, "route select: no alternatives")
-            return
-        }
-        if (com.amapilot.navigation.NaviSession.isActive) {
-            Log.i(TAG, "route select open -> recalculate from current position")
-            com.amapilot.navigation.NaviSession.recalculate()
-        }
+        val snapshot = NaviSession.currentDrivePreview() ?: return
+        activeDrivePreview = snapshot
         previewRouteId.value = null
-        routeSelect.value = rows
-        presentation?.enterRouteSelect(NaviSession.routePaths.value, rows)
-        Log.i(TAG, "route select entered: ${rows.size} options")
+        showDrivePreview(snapshot, null)
+        routeSelectStatus.value = "正在查找备选路线…"
         onOpenRouteSelect?.invoke()
+        previewJob = scope.launch {
+            val group = kotlinx.coroutines.withTimeoutOrNull(15_000L) { NaviSession.previewRoutes(snapshot) }
+            if (activeDrivePreview !== snapshot) return@launch
+            if (!NaviSession.isCurrentPreview(snapshot)) {
+                exitRouteSelect()
+                return@launch
+            }
+            independentRoutes = group
+            showDrivePreview(snapshot, group)
+            routeSelectStatus.value = if (group == null) "未能获取备选路线" else
+                if (routeSelect.value?.size == 1) "暂无其他路线" else null
+        }
     }
 
-    /** 引擎备选数据更新 → 面板行与灰线同步刷新（选路模式开启时）。 */
-    fun refreshRouteSelectView() {
-        if (preNavSelectMode || routeSelect.value == null) return
-        val rows = buildRouteSelOptions().orEmpty()
-        if (rows.none { it.pathId == previewRouteId.value }) previewRouteId.value = null
-        routeSelect.value = rows
-        presentation?.refreshRouteSelect(NaviSession.routePaths.value, rows)
-    }
-
-    /** 面板行构建（无备选返回 null；数字=引擎当前 naviPaths 剩余量）。 */
-    fun buildRouteSelOptions(): List<RouteSelOption>? {
-        val opts = com.amapilot.navigation.NaviSession.routeOptions.value
-        if (opts.size < 2) return null
-        val sel = com.amapilot.navigation.NaviSession.selectedPathId.value
-        val minDur = opts.minOf { it.durationSeconds }
-        return opts.mapIndexed { i, o ->
+    private fun showDrivePreview(snapshot: ActiveDrivePreview, group: com.amap.api.navi.model.AMapNaviPathGroup?) {
+        val candidates = (0 until (group?.pathCount ?: 0)).mapNotNull { index ->
+            val path = group?.getPath(index) ?: return@mapNotNull null
+            val route = PlannedRoute(12 + index, path, includeRoads = true)
+            route.takeUnless { snapshot.matches(it.points, it.roads, path.steps.orEmpty().map { step -> step.iconType }) }
+        }
+        val routes = listOf(snapshot.current) + candidates
+        val rows = routes.mapIndexed { index, route ->
             RouteSelOption(
-                pathId = o.pathId,
-                label = "路线 ${i + 1}",
-                timeText = fmtDuration(o.durationSeconds),
-                distText = com.amapilot.navigation.compactDistanceText(o.lengthMeters),
-                tollText = com.amapilot.navigation.routeTollText(o.tollYuan),
-                lightsText = if (o.trafficLights > 0) "${o.trafficLights} 红绿灯" else "",
-                deltaText = when {
-                    o.pathId == sel -> "当前"
-                    o.durationSeconds <= minDur -> "最快"
-                    else -> "+${(o.durationSeconds - minDur + 59) / 60} 分"
-                },
+                pathId = route.pathId,
+                label = if (index == 0) "当前路线" else "路线 ${index + 1}",
+                timeText = if (route.durationSeconds > 0) fmtDuration(route.durationSeconds) else "",
+                distText = if (route.lengthMeters > 0) com.amapilot.navigation.compactDistanceText(route.lengthMeters) else "",
+                tollText = if (index == 0) "" else com.amapilot.navigation.routeTollText(route.tollYuan),
+                lightsText = if (route.trafficLights > 0) "${route.trafficLights} 红绿灯" else "",
+                deltaText = if (group != null && route.pathId == 12 + group.mainPathIndex) "推荐" else "",
             )
         }
+        selectionRoads = routes.associate { it.pathId to if (it.pathId == 0) snapshot.roads else it.roads }
+        selPaths = routes.associate { it.pathId to it.points }
+        routeSelect.value = rows
+        presentation?.enterRouteSelect(selPaths, rows)
+        if (group != null) Log.i(TAG, "independent preview ready: active=${snapshot.pathId} " +
+            "candidateCount=${group.pathCount} shown=${candidates.map { it.pathId }}")
+    }
+
+    /** Engine-initiated reroutes invalidate the snapshot instead of replacing preview rows. */
+    internal fun closeObsoleteDrivePreview() {
+        activeDrivePreview?.let { if (!NaviSession.isCurrentPreview(it)) exitRouteSelect() }
     }
 
     /** 只预览该路线，确认前不触发导航或重算。 */
@@ -482,22 +484,32 @@ object CarMapControl {
         }
         if (preNavSelectMode) {
             CarRouteStarter.commitPreNav(pathId)
-        } else {
-            Log.i(TAG, "route selected: pathId=$pathId")
-            NaviSession.selectRoute(pathId)
+        } else if (pathId != 0) {
+            val snapshot = activeDrivePreview ?: return
+            val group = independentRoutes ?: return
+            if (!NaviSession.applyRoutePreview(snapshot, group, pathId)) {
+                routeSelectStatus.value = "未能切换路线，请返回后重试"
+                previewRouteId.value = null
+                return
+            }
         }
-        exitRouteSelect()
+        if (routeSelect.value != null) exitRouteSelect()
     }
 
     /** 清除预览，关闭选路页并恢复跟随。 */
     fun exitRouteSelect() {
+        previewJob?.cancel()
+        previewJob = null
+        activeDrivePreview = null
+        independentRoutes = null
+        routeSelectStatus.value = null
         previewRouteId.value = null
         preNavSelectMode = false
         preNavDest = null
         preNavDestName = null
         routeSelect.value = null
         selPaths = emptyMap()
-        preNavRoads = emptyMap()
+        selectionRoads = emptyMap()
         selectGraphics.value = null
         presentation?.exitRouteSelect()
         onRouteSelectClosed?.invoke()
@@ -1167,11 +1179,8 @@ class CarMapPresentation(
             redrawRoute()
             // Surface 重建后覆盖物被清：选路仍开着则从控制层缓存重绘备选线/徽标
             CarMapControl.routeSelect.value?.let { rows ->
-                // select 先于地图加载到达时 enterRouteSelect 早退、selPaths 未填充：
-                // 空缓存回退会话层路线数据（预导航=规划结果；导航中=引擎 naviPaths）
-                val paths = CarMapControl.selPaths.ifEmpty {
-                    com.amapilot.navigation.NaviSession.routePaths.value.orEmpty()
-                }
+                // 已算路线由控制层缓存，地图加载后可直接重绘。
+                val paths = CarMapControl.selPaths
                 if (paths.isNotEmpty()) {
                     enterRouteSelect(paths, rows)
                 }
@@ -1194,9 +1203,9 @@ class CarMapPresentation(
                     .onFailure { Log.e(TAG, "redrawEndpoints failed", it) }
             }
         }
-        // 引擎备选路线数据更新（onNaviRouteNotify/重算）→ 选路面板与灰线实时刷新
+        // 当前导航路径变动后，关闭已经过期的途中选路面板。
         scope.launch {
-            NaviSession.routeOptions.collect { CarMapControl.refreshRouteSelectView() }
+            NaviSession.routePoints.collect { CarMapControl.closeObsoleteDrivePreview() }
         }
         // 底图昼夜：车连跟车辆态，未连回退手机系统；设置页可覆盖（[CarMapControl.resolveNight]）
         scope.launch { CarMapControl.carDarkMode.collect { applyMapDayNight() } }
@@ -1424,6 +1433,7 @@ class CarMapPresentation(
                 }.getOrNull()
             }
         }
+        setGuidanceLinesVisible(CarMapControl.routeSelect.value == null)
         Log.i(TAG, "route redrawn: ${points.size} points, active=${NaviSession.isActive}")
         if (!NaviSession.isActive && !CarMapControl.preNavSelectMode) {
             // 导航结束：选路/全览/灰线一并清除。preNavSelectMode 必须豁免——预导航
@@ -1892,6 +1902,7 @@ class CarMapPresentation(
                     .zIndex(11f).colorValues(colors)
             )
         }.getOrNull()
+        trafficPolyline?.isVisible = CarMapControl.routeSelect.value == null
     }
 
     /** 路线各点到终点的弧长（米），与 routePts 同长；弧长切分用。 */
@@ -1979,6 +1990,7 @@ class CarMapPresentation(
                         .lineCapType(PolylineOptions.LineCapType.LineCapRound)
                 )
             }.getOrNull()
+            passedPolyline?.isVisible = CarMapControl.routeSelect.value == null
         } else {
             // 原地换点（1Hz 连续推进，无 remove+add 闪烁）
             runCatching { pl.setPoints(grayPts) }
@@ -2101,12 +2113,11 @@ class CarMapPresentation(
         val a = aMap ?: return
         // 预导航态引擎无路线：refit 回调带空 paths 会清掉缓存（自绘层消失根因）
         if (paths.isEmpty()) return
-        // 导航中切路：coordList 是原始起点起的全程几何，按车位截断到前方剩余段
-        val ahead = if (CarMapControl.preNavSelectMode) paths else trimPathsAhead(paths, lastLat, lastLng)
         follow = false
-        drawSelectGraphics(ahead, opts)
-        fitRouteSelection(a, ahead.values, opts.size)
-        Log.i(TAG, "route select view: ${ahead.size} paths (compose-drawn)")
+        setGuidanceLinesVisible(false)
+        drawSelectGraphics(paths, opts)
+        fitRouteSelection(a, paths.values, opts.size)
+        Log.i(TAG, "route select view: ${paths.size} paths (compose-drawn)")
     }
 
     /** Surface 或真实可见边界变化时，用同一批路线和新视口重取景。 */
@@ -2127,18 +2138,6 @@ class CarMapPresentation(
         )
     }
 
-    /** 选路数据刷新：重绘线/气泡/白描边，不动相机（引擎实时更新时用）。 */
-    fun refreshRouteSelect(
-        paths: Map<Int, List<LatLng>>,
-        opts: List<RouteSelOption>,
-    ) {
-        if (!mapLoaded || CarMapControl.routeSelect.value == null) return
-        if (paths.isEmpty()) return
-        // 与进入时同口径：截断到车位前方剩余段（面板开着时车在走，图形跟着前移）
-        val ahead = trimPathsAhead(paths, lastLat, lastLng)
-        drawSelectGraphics(ahead, opts)
-    }
-
     private fun drawSelectGraphics(
         paths: Map<Int, List<LatLng>>,
         opts: List<RouteSelOption>,
@@ -2151,14 +2150,22 @@ class CarMapPresentation(
         val routeIds = opts.map { it.pathId }
         val visiblePaths = paths.filterKeys { it in routeIds }
         if (previous?.paths == visiblePaths && previous.routeIds == routeIds) return
-        val roads = if (CarMapControl.preNavSelectMode) CarMapControl.preNavRoads else NaviSession.routeRoads()
+        val roads = CarMapControl.selectionRoads
         val runs = routeSelectRuns(visiblePaths, roads)
         CarMapControl.selectGraphics.value = RouteSelectGraphics(visiblePaths, routeIds, runs)
         Log.d(TAG, "route graphics: ${runs.count { it.routeIds.size > 1 }} shared / ${runs.size} runs")
     }
 
+    /** 选路 Canvas 自绘剩余路线，隐藏常规引导线，避免旧路线在底图上重复出现。 */
+    private fun setGuidanceLinesVisible(visible: Boolean) {
+        routePolyline?.isVisible = visible
+        trafficPolyline?.isVisible = visible
+        passedPolyline?.isVisible = visible
+    }
+
     /** 退出选路：灰线清除，回跟随并飞回车位（ticker ≤1s 内恢复 3D 车头向上）。 */
     fun exitRouteSelect() {
+        setGuidanceLinesVisible(true)
         altLinePoints = emptyMap()
         follow = true
         manualZoomUntilMs = 0L
@@ -2167,32 +2174,6 @@ class CarMapPresentation(
             // 缩放由下一 tick 速度自适应吸附恢复
         }
     }
-
-    /** 选路图形/取景路径截断：引擎 coordList 是原始起点起的全程几何，按车位最近顶点
-     *  截断只保留前方剩余段（多留 [TRIM_BACK_POINTS] 个顶点衔接）。车位未知时原样返回。 */
-    private fun trimPathsAhead(
-        paths: Map<Int, List<LatLng>>,
-        lat: Double,
-        lng: Double,
-    ): Map<Int, List<LatLng>> {
-        if (lat == 0.0 || lng == 0.0 || paths.isEmpty()) return paths
-        return paths.mapValues { (_, pts) ->
-            if (pts.size <= TRIM_BACK_POINTS + 2) return@mapValues pts
-            var best = 0
-            var bestD = Double.MAX_VALUE
-            for (i in pts.indices) {
-                val d = sqr(pts[i].latitude - lat) + sqr(pts[i].longitude - lng)
-                if (d < bestD) {
-                    bestD = d
-                    best = i
-                }
-            }
-            pts.subList((best - TRIM_BACK_POINTS).coerceAtLeast(0), pts.size)
-        }
-    }
-
-    private fun sqr(x: Double) = x * x
-
 
     /** 两经纬度点大圆距离（米，haversine）。 */
     private fun meterBetween(
@@ -2585,7 +2566,7 @@ class CarMapPresentation(
         when {
             CarMapControl.routeSelect.value != null -> {
                 val a = aMap ?: return
-                val paths = CarMapControl.selPaths.ifEmpty { NaviSession.routePaths.value }
+                val paths = CarMapControl.selPaths
                 fitRouteSelection(a, paths.values, CarMapControl.routeSelect.value.orEmpty().size)
             }
 

@@ -50,8 +50,8 @@ android {
         applicationId = "com.amapilot"
         minSdk = 26
         targetSdk = 36
-        versionCode = 53
-        versionName = "0.30.2"
+        versionCode = 54
+        versionName = "0.30.3"
         // CI 环境变量优先，本地 local.properties 兜底
         manifestPlaceholders["AMAP_API_KEY"] =
             System.getenv("AMAP_API_KEY") ?: localProperties.getProperty("AMAP_API_KEY") ?: ""

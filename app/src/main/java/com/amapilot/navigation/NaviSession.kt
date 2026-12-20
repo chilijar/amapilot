@@ -472,14 +472,84 @@ object NaviSession {
         )
     }
 
-    /** 选路打开时读取当前引擎备选路线的道路属性。 */
-    internal fun routeRoads(): Map<Int, Map<RouteEdge, RouteRoad>> =
-        navi?.naviPaths?.mapValues { (_, path) -> path.routeRoads() }.orEmpty()
+    /** Snapshot the active path and remaining guidance independently of the preview results. */
+    internal fun currentDrivePreview(): ActiveDrivePreview? {
+        val engine = navi ?: return null
+        val listener = listener ?: return null
+        val path = engine.naviPath ?: return null
+        val fix = location.value?.coord ?: return null
+        val dest = destination ?: return null
+        val state = state.value
+        if (!naviRunning || state.arrived || state.remainPathId != 0L && state.remainPathId != path.pathid) {
+            return null
+        }
+        val remaining = path.steps.orEmpty().drop(state.stepIndex)
+        val steps = remaining.firstOrNull() ?: return null
+        val full = path.coordList.map { LatLng(it.latitude, it.longitude) }
+        val from = LatLng(fix.latitude, fix.longitude)
+        if (full.size < 2) return null
+        val start = steps.startIndex.coerceIn(0, full.lastIndex - 1)
+        val end = steps.endIndex.coerceIn(start + 1, full.lastIndex)
+        val slice = remainingRouteAt(full, from, start, end)
+        val passedWaypoints = path.steps.orEmpty().take(state.stepIndex).count { it.isArriveWayPoint }
+        val waypointsOnPath = path.wayPoint.orEmpty().size
+        val pendingWaypoints = waypoints.value.let {
+            if (waypointsOnPath > 0) it.takeLast(waypointsOnPath) else it
+        }.drop(passedWaypoints)
+        return ActiveDrivePreview(
+            path.pathid, listener, from, dest, pendingWaypoints, _strategy.value,
+            PlannedRoute(0, slice.points, state.routeRemainMeters, state.routeRemainSeconds,
+                trafficLights = state.lightCount), path.routeRoads(), slice.firstEdge,
+            remaining.map { it.iconType },
+        )
+    }
 
-    /** 从引擎重读备选路线（多路径模式下随行驶更新）；不改变当前选中路线。 */
-    fun refreshRouteData() {
-        val navi = this.navi ?: return
-        importRouteOptions(navi)
+    /** Validate that a preview still belongs to the same navigation and active route. */
+    internal fun isCurrentPreview(snapshot: ActiveDrivePreview): Boolean =
+        listener === snapshot.listener && navi?.naviPath?.pathid == snapshot.pathId &&
+            !recalculating.value && !state.value.arrived
+
+    /** Fetch candidates from the location at which the user opened the panel. */
+    internal suspend fun previewRoutes(snapshot: ActiveDrivePreview):
+        com.amap.api.navi.model.AMapNaviPathGroup? {
+        val engine = navi ?: return null
+        if (!isCurrentPreview(snapshot)) return null
+        android.util.Log.i("NaviSession", "independent preview: active=${snapshot.pathId} from=${snapshot.from}")
+        return engine.previewDriveRoutes(snapshot.from, snapshot.destination, snapshot.waypoints, snapshot.strategy)
+    }
+
+    /** The SDK requires a stopped engine for startNaviWithPath; leave the app session active. */
+    internal fun applyRoutePreview(
+        snapshot: ActiveDrivePreview, group: com.amap.api.navi.model.AMapNaviPathGroup, routeId: Int,
+    ): Boolean {
+        val engine = navi ?: return false
+        val fix = location.value?.coord ?: return false
+        val moved = cumulativeMeters(listOf(snapshot.from, LatLng(fix.latitude, fix.longitude))).last()
+        if (!isCurrentPreview(snapshot) || moved > 200.0 || !group.selectRouteWithIndex(routeId)) return false
+        val oldId = _selectedPathId.value
+        val type = if (emulatorNavi) NaviType.EMULATOR else NaviType.GPS
+        val chosen = group.mainPath.pathid
+        engine.stopNavi()
+        val started = engine.startNaviWithPath(type, group)
+        naviRunning = started
+        if (!started) {
+            oldId?.let { engine.selectRouteId(it) }
+            naviRunning = engine.startNavi(type)
+            if (!naviRunning) stop()
+        } else {
+            _selectedPathId.value = routeId
+            importRouteOptions(engine)
+            GuidanceController.reset()
+            InternalRoadMute.reset()
+            standstillGate.reset()
+        }
+        if (naviRunning) {
+            if (emulatorNavi) appContext?.let { startEmuSpeedPoll(it, engine) }
+            else engine.startGPS()
+        }
+        android.util.Log.i("NaviSession", "independent commit: route=$routeId requested=$chosen " +
+            "active=${engine.naviPath?.pathid} started=$started")
+        return started
     }
 
     private fun importRouteOptions(navi: AMapNavi) {
@@ -600,9 +670,6 @@ object NaviSession {
             dumpRouteState("reroute-settled")
         }
     }
-
-    /** 实验探针对外入口（车机选路打开时 dump；见 [dumpRouteState]）。 */
-    fun dumpRouteStatePublic(tag: String) = dumpRouteState(tag)
 
     /** 实验探针：备选路径锚点/总量 + 引擎实时剩余（导航中换路重锚实验用）。 */
     private fun dumpRouteState(tag: String) {

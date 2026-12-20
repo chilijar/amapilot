@@ -415,7 +415,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
         }
         CarMapControl.onAlternates = {
             android.util.Log.i("CarMapDisplay", "alternates pressed -> toggle route select")
-            CarMapControl.toggleRouteSelect()
+            CarMapControl.toggleRouteSelect(scope)
         }
         CarMapControl.onCancelNavi = {
             android.util.Log.i("CarMapDisplay", "cancel navi (card button row)")

@@ -153,19 +153,14 @@ app/src/main/java/com/amapilot/
 - **选路两步确认**：进入选路屏时全部路线等权显示；首次点路线行（触摸或旋钮
   按压）只高亮该路线，再次激活同一行才提交并关屏。旋钮转动由宿主移动焦点，
   不派发地图预览回调。`CarRouteSelectScreen` 不挂 header BACK，取消走宿主返回通道。
-- **多路线**：`calculateDriveRoute(..., DRIVING_MULTIPLE_ROUTES_DEFAULT)` 返回 naviPaths。
-  **导航中换路线 = `recalculate` 从当前位重算（唯一可行通道，勿再尝试精确选路）**：
-  `selectRouteId` 返回 true 但引导流不换（归属过滤丢 info = UI 冻结）；`selectMainPathID`
-  无论新旧集合都只发一拍数据后引导流停死。recalculate 起点重锚车位、流持续活跃；
-  `NaviSession.selectRoute` 已改走此通道，pathId 降级为换路意图。结果几乎相同
-  （len<5% 且 time<10%）或选项 <2 时自动轮换策略再算一次。**导航中打开选路面板**
-  （`toggleRouteSelect`）同样先 `recalculate`：naviPaths 原点锚定、行驶中不刷新，
-  面板初始行是出发时数据 → 重算回调（`onCalculateRouteSuccess`→`importRouteOptions`
-  →`routeOptions` 流）落地后行/线自动刷成车位锚定的新选项，等待期 CarMapUi 出
-  「重新算路中…」pill；副作用 = 只浏览后取消也会落到当前位重算的推荐路线
-  （SDK 无「只看不换」通道，接受）。**导航前** `selectRouteId`
-  正常生效（预导航流程走 start 的 initialPathId）。naviPaths 的 allLength 行驶中不刷新
-  （原点锚定）。
+- **多路线**：`calculateDriveRoute(..., DRIVING_MULTIPLE_ROUTES_DEFAULT)` 的 `naviPaths`
+  原点锚定，行驶中 `allLength/allTime` 不刷新。导航前 `selectRouteId` 正常；导航中
+  `selectRouteId` / `selectMainPathID` 会造成引导流停滞。手机导航面板仍经 `recalculate`
+  表达换路意图（同一结果或选项 <2 时轮换策略重试一次）。**车机途中选路**改用
+  `independentCalculateRoute`，只计算备选，不改变当前引导。当前路线按机动所在段截取，
+  距离/耗时来自实时剩余量；按有向道路与机动顺序合并重复路线，推荐仅标记不预选。
+  用户两次激活备选后才停止 SDK 的旧引导，通过 `selectRouteWithIndex` +
+  `startNaviWithPath` 启用所选路线组；应用导航会话保持活跃，并同步实际路线 ID。
 - **`calculateDriveRoute` 参数顺序陷阱**：3 参重载 `(to, wayPoints, strategy)`（无起点，
   隐式当前位置；把 from 传进去会算出往返环）；4 参实际语义 `(from, to, wayPoints,
   strategy)`——途经点是第 3 参，按列表顺序生效。勿按官方文档 `(from, ways, to)` 写。
