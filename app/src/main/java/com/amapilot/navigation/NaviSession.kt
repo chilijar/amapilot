@@ -1,6 +1,7 @@
 package com.amapilot.navigation
 
 import android.content.Context
+import com.amapilot.map.DrivingLocation
 import com.amap.api.maps.model.LatLng
 import com.amap.api.navi.AMapNavi
 import com.amap.api.navi.SimpleNaviListener
@@ -11,6 +12,7 @@ import com.amap.api.navi.enums.NaviType
 import com.amap.api.navi.enums.PathPlanningStrategy
 import com.amap.api.navi.model.AMapLaneInfo
 import com.amap.api.navi.model.AMapNaviLink
+import com.amap.api.navi.model.AMapNaviPathGroup
 import com.amap.api.navi.model.AMapNaviLocation
 import com.amap.api.navi.model.NaviInfo
 import com.amap.api.navi.model.NaviLatLng
@@ -145,6 +147,11 @@ object NaviSession {
     /** 导航引擎位置（含 EMULATOR 模拟位置），驱动 TBT 地图定位层。 */
     private val _location = MutableStateFlow<AMapNaviLocation?>(null)
     val location: StateFlow<AMapNaviLocation?> = _location
+
+    /** Fresh matched fix for snapshots such as route starts and surface reattachment. */
+    internal fun currentLocation(): AMapNaviLocation? = _location.value?.takeIf {
+        isActive && (emulatorNavi || DrivingLocation.isRecent(it.time))
+    }
 
     private val _waypoints = MutableStateFlow<List<NaviWaypoint>>(emptyList())
     val waypoints: StateFlow<List<NaviWaypoint>> = _waypoints
@@ -414,6 +421,7 @@ object NaviSession {
      * @param initialPathId 指定初始路线（`selectRouteId` 仅导航开始前生效）
      * @param waypoints 途经点（按加入顺序，策略重算沿用）
      * @param destinationName 终点展示名（车机仪表盘/HUD 行程用；空=未知）
+     * @param plannedGroup 独立算路结果，提供时直接启动其中明确选择的路线。
      */
     fun start(
         context: Context,
@@ -421,13 +429,17 @@ object NaviSession {
         destination: LatLng? = null,
         initialPathId: Int? = null,
         waypoints: List<NaviWaypoint> = emptyList(),
-        destinationName: String = ""
-    ) {
+        destinationName: String = "",
+        plannedGroup: AMapNaviPathGroup? = null,
+    ): Boolean {
+        if (plannedGroup != null && (initialPathId == null || !plannedGroup.selectRouteWithIndex(initialPathId))) {
+            return false
+        }
         // 重入守卫：导航中再次 start（换目的地）先收旧会话，否则引擎忽略 startNavi
         if (this.navi != null) stop()
         val navi = AMapNavi.getInstance(context.applicationContext)
         this.navi = navi
-        _active.value = true
+        if (plannedGroup == null) _active.value = true
         this.destination = destination
         this.destinationName = destinationName
         this.emulatorNavi = emulator
@@ -436,11 +448,11 @@ object NaviSession {
         _strategy.value = com.amapilot.settings.Prefs.routeStrategyInt(context)
         attach(navi)
         // 导入地图页已规划的多路线（未触发新算路回调时）
-        if (_routeOptions.value.isEmpty()) {
+        if (plannedGroup == null && _routeOptions.value.isEmpty()) {
             importRouteOptions(navi)
         }
         // 导航开始前选中指定路线（引擎约束：startNavi 后 selectRouteId 无效）
-        initialPathId?.let { id ->
+        if (plannedGroup == null) initialPathId?.let { id ->
             if (id != _selectedPathId.value && navi.selectRouteId(id)) {
                 _selectedPathId.value = id
             }
@@ -453,8 +465,25 @@ object NaviSession {
         navi.setMultipleRouteNaviMode(true)
         // 模拟导航速度覆盖（调试旋钮，见 [startEmuSpeedPoll]）
         if (emulator) startEmuSpeedPoll(context.applicationContext, navi)
-        val started = navi.startNavi(if (emulator) NaviType.EMULATOR else NaviType.GPS)
+        val type = if (emulator) NaviType.EMULATOR else NaviType.GPS
+        val started = if (plannedGroup == null) navi.startNavi(type) else navi.startNaviWithPath(type, plannedGroup)
         naviRunning = started
+        if (plannedGroup != null) {
+            if (!started) {
+                stop()
+                return false
+            }
+            val path = plannedGroup.mainPath
+            _selectedPathId.value = initialPathId
+            importRouteOptions(navi)
+            _state.value = _state.value.copy(
+                routeRemainMeters = path.allLength,
+                routeRemainSeconds = path.allTime,
+                remainPathId = path.pathid,
+                lightCount = path.trafficLightCount,
+            )
+            _active.value = true
+        }
         // v11 引擎 GPS 不随 startNavi 隐式启动（EMULATOR 走引擎模拟不启 GPS）
         if (!emulator) {
             val gps = runCatching { navi.startGPS() }.getOrDefault(false)
@@ -470,6 +499,7 @@ object NaviSession {
                 "paths=${navi.naviPaths.keys} " +
                 "internalIds=${navi.naviPaths.values.map { it.pathid }}"
         )
+        return started
     }
 
     /** Snapshot the active path and remaining guidance independently of the preview results. */
@@ -886,30 +916,8 @@ object NaviSession {
                             "but linksAhead=$linksAhead — count heuristic would misguide"
                     )
                 }
-                // 停车判定帧 + 速度证据优先级（对齐巡航态仲裁，2026-12 真车反馈）：
-                // 车表轮速（低速读数经停车确认归零）>
-                // 引擎速度（手机单机导航/无通道车兜底，静止噪声 2~5km/h 靠
-                // EMA+锚点逃逸判）。车表速度通道仅 AA 会话期间存在，手机屏导航
-                // 时 relay 未运行 → 恒走引擎路径，行为不变。
-                val carKmh = com.amapilot.auto.CarSensorRelay.speedMps.value
-                    ?.let { (it * 3.6f).coerceAtLeast(0f) }
-                val stoppedNow = _location.value?.coord?.let { c ->
-                    standstillGate.update(
-                        c.latitude, c.longitude,
-                        carKmh ?: info.currentSpeed.toFloat(),
-                        android.os.SystemClock.elapsedRealtime(),
-                        authoritative = carKmh != null
-                    )
-                } ?: if (carKmh != null) {
-                    // 位置流缺失但车表活着：轮速判据不需要位置
-                    standstillGate.update(
-                        0.0, 0.0, carKmh,
-                        android.os.SystemClock.elapsedRealtime(),
-                        authoritative = true
-                    )
-                } else {
-                    _state.value.standstill
-                }
+                val speed = DrivingSpeed.display(standstillGate, DrivingSpeed.wheelKmh,
+                    info.currentSpeed.toFloat(), _location.value?.coord)
                 _state.value = _state.value.copy(
                     iconType = info.iconType,
                     actionText = actionText(info.iconType),
@@ -924,13 +932,8 @@ object NaviSession {
                     stepIndex = info.curStep,
                     stepRemainSeconds = info.curStepRetainTime,
                     currentRoad = info.currentRoadName.orEmpty(),
-                    // 速度优先级（对齐巡航态）：停车归零 > 车表轮速 > 引擎兜底
-                    speedKmh = when {
-                        stoppedNow -> 0
-                        carKmh != null -> carKmh.toInt()
-                        else -> info.currentSpeed
-                    },
-                    standstill = stoppedNow,
+                    speedKmh = speed.kmh,
+                    standstill = speed.standstill,
                     // 停止线提前量随当前机动（路口）切换
                     maneuverLeadM = stepLeads.getOrElse(info.curStep) { MANEUVER_LEAD_M }
                 )

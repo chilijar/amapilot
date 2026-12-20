@@ -794,12 +794,14 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   为辅助通道（结果同步进搜索屏）。**宿主契约三约束**：headerAction 仅标准动作
   （`Action.BACK`）；`setLoading(true)` 与 `setItemList` 互斥；`onGetTemplate` 不得外抛
   （违者崩溃 + 宿主错误屏）。
-- **车机端发起导航必须经 `CarRouteStarter`**（先算路再 start，否则无路线数据 = 卡片
-  0m/0min）。`stop()` 清空会话位置，须先捕获新鲜的车机巡航箭头，或当前会话位置；
-  都没有再取车机 GPS / 系统最近定位（统一转 GCJ-02）。仍先停旧会话再算路，避免引擎
-  吞回调；15s 超时兜底。`CarRouteStarter` 的 `route origin` 日志列出算路输入来源。
-- **预导航选路**：算路期间 pill「算路中…」；多路线 push 选路屏，再次点击已选路线调用 `commitPreNav`
-  以预览路线 start（`selectRouteId` 仅导航前生效，先 start 再切会被拒绝）。单路线直接 start。
+- **车机端发起导航必须经 `CarRouteStarter`**：以新鲜会话位置为起点（优先使用仍和巡航
+  实时定位一致的显示位），车机/系统 GPS 兜底统一转 GCJ-02。定位缺失时短暂请求位置，
+  不使用无时效限制的缓存。用 `independentCalculateRoute` 先算路，等待期间旧会话继续提供
+  定位；无有效路线时不启动。确认时若起点已移动超过 100m，按新车位重算。诊断日志
+  `route origin` / `route plan completed` 记录来源和耗时。
+- **预导航选路**：算路期间 pill「算路中…」；多路线 push 选路屏并保留独立路线组，二次
+  确认后才停旧会话，以 `startNaviWithPath` 启用所选路线；单路线直接应用。用所选路线的
+  距离与时间初始化行程卡，随后由引擎引导更新。
 - **选路栈语义**：push 后预导航栈 = Navigation→Search→RouteSelect（back = 回地点选择页）；
   导航中 = Navigation→RouteSelect（back = 回地图）。提交 = `exitRouteSelect` + pop；
   back 退出 = 屏 lifecycle onDestroy 收选路图形态。

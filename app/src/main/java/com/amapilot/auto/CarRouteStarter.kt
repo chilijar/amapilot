@@ -1,136 +1,169 @@
 package com.amapilot.auto
 
 import android.content.Context
+import android.location.LocationListener
+import android.os.SystemClock
 import android.util.Log
 import com.amap.api.maps.model.LatLng
 import com.amapilot.map.SystemLocations
+import com.amapilot.map.DrivingLocation
 import com.amapilot.navigation.CruiseSession
 import com.amapilot.navigation.NaviSession
-import com.amapilot.navigation.RoutePlanner
+import com.amap.api.navi.AMapNavi
+import com.amap.api.navi.model.AMapNaviPathGroup
+import com.amapilot.navigation.PlannedRoute
+import com.amapilot.navigation.cumulativeMeters
+import com.amapilot.navigation.previewDriveRoutes
+import com.amapilot.settings.Prefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * 车机端发起导航（与手机端同语义）：先 RoutePlanner 算路 → NaviSession.start。
- * 直接 start 时引擎无路线数据（导航卡 0 m / 0 min）；算路失败仍继续 start 由引擎自算。
- */
+/** 车机搜索、分享地点：先独立算出有效路线，确认后才交接导航。 */
 object CarRouteStarter {
-
+    private const val PLAN_ORIGIN_MAX_DRIFT_M = 100.0
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var appContext: Context? = null
+    private var planning: Job? = null
+    private var statusReset: Job? = null
 
-    /**
-     * @param dest 终点坐标
-     * @param name 终点展示名（仪表盘/HUD 行程用；null=未知）
-     */
+    /** 使用最新车位规划；正在进行的巡航/导航继续提供定位。 */
     fun start(context: Context, dest: LatLng, name: String? = null) {
-        appContext = context.applicationContext
-        // stop() 会清空会话位置。先取车机正在显示的巡航位置，避免切到另一条路做起点。
-        val cruising = CruiseSession.isActive
-        val shownOrigin = if (cruising) CarMapControl.presentation?.displayedCruisePosition() else null
-        val sessionFix = when {
-            cruising -> CruiseSession.currentLocation()
-            NaviSession.isActive -> NaviSession.location.value
-            else -> null
-        }
-        val sessionOrigin = sessionFix?.coord?.let { LatLng(it.latitude, it.longitude) }
-        val origin = shownOrigin ?: sessionOrigin
-        val originSource = when {
-            shownOrigin != null -> "cruise-display"
-            sessionOrigin != null && cruising -> "cruise-fix"
-            sessionOrigin != null -> "navigation-fix"
-            else -> "live-fallback"
-        }
-        if (cruising) CruiseSession.stop()
-        // 重导航必须先整体收掉旧会话：引擎导航中会吞掉 calculateDriveRoute 回调
-        // （协程挂死），且 startNavi 在导航中会被忽略——旧路线/路程/方向全部残留
-        if (NaviSession.isActive) NaviSession.stop()
-        // 保留搜索卡显示算路中（先关卡再异步算 = 期间无反馈）
+        plan(context.applicationContext, dest, name, refreshAllowed = true)
+    }
+
+    private fun plan(ctx: Context, dest: LatLng, name: String?, refreshAllowed: Boolean) {
+        planning?.cancel()
+        statusReset?.cancel()
+        if (CarMapControl.routeSelect.value != null) CarMapControl.exitRouteSelect()
         CarMapControl.setSearchStatus("算路中…")
-        scope.launch {
-            // 算路超时兜底 + 冷启动重试：AMapNavi native 未就绪时 calculateDriveRoute
-            // 内部 NPE（被 RoutePlanner 捕获返回 null）——桌面快捷方式冷启动直达此
-            // 路径必撞；失败延迟 2s 重试直到成功/超时（引擎 init 4~6s 内就绪）
-            val routes = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
-                var result: List<com.amapilot.navigation.PlannedRoute>? = null
-                var attempt = 0
-                while (result == null && attempt < 4) {
-                    result = runCatching {
-                        val from = origin ?: currentLocation(context) ?: return@runCatching null
-                        Log.i("CarRouteStarter", "route origin ($originSource): ${from.latitude},${from.longitude}")
-                        RoutePlanner(context.applicationContext)
-                            .planDriveRoutes(from, dest, includeRoads = true)
-                    }.getOrNull()
-                    if (result == null) {
-                        attempt++
-                        Log.i("CarRouteStarter", "route plan retry #$attempt (cold engine?)")
-                        kotlinx.coroutines.delay(2_000L)
-                    }
-                }
-                result
+        planning = scope.launch {
+            val begin = SystemClock.elapsedRealtime()
+            val origin = awaitOrigin(ctx)
+            if (origin == null) {
+                showFailure(ctx, "尚未获取当前位置，请稍后重试")
+                return@launch
+            }
+            Log.i("CarRouteStarter", "route origin (${origin.source}): ${origin.point}")
+            val engine = AMapNavi.getInstance(ctx)
+            val strategy = Prefs.routeStrategyInt(ctx)
+            val group = withTimeoutOrNull(12_000L) {
+                engine.previewDriveRoutes(origin.point, dest, emptyList(), strategy)
+            }
+            val routes = group?.let { validRoutes(it) }.orEmpty()
+            Log.i("CarRouteStarter", "route plan completed in ${SystemClock.elapsedRealtime() - begin}ms " +
+                "options=${routes.size}")
+            if (group == null || routes.isEmpty()) {
+                showFailure(ctx, "未找到可导航路线，请重试")
+                return@launch
             }
             CarMapControl.setSearchStatus(null)
-            if (routes != null && routes.size > 1) {
-                // 多路线先选后启（selectRouteId 仅导航前生效，先 start 再切会被拒）
+            val recommended = 12 + group.mainPathIndex
+            val commit: (Int) -> Unit = { pathId ->
+                val latest = currentOrigin(ctx)
+                if (latest == null || cumulativeMeters(listOf(origin.point, latest.point)).last() >
+                    PLAN_ORIGIN_MAX_DRIFT_M
+                ) {
+                    Log.i("CarRouteStarter", "route origin expired or moved before confirmation")
+                    if (refreshAllowed) plan(ctx, dest, name, refreshAllowed = false)
+                    else showFailure(ctx, "当前位置已变化，请重新算路")
+                } else {
+                    startSelected(ctx, dest, name, group, pathId)
+                }
+            }
+            if (routes.size > 1 && CarMapControl.onOpenRouteSelect != null) {
                 val rows = routes.mapIndexed { i, r ->
                     RouteSelOption(
                         pathId = r.pathId,
                         label = "路线 ${i + 1}",
-                        timeText = "${kotlin.math.round(r.durationSeconds / 60.0)} 分钟",
+                        timeText = "${kotlin.math.round(r.durationSeconds / 60.0).toInt().coerceAtLeast(1)} 分钟",
                         distText = com.amapilot.navigation.compactDistanceText(r.lengthMeters),
                         tollText = com.amapilot.navigation.routeTollText(r.tollYuan),
                         lightsText = "红绿灯 ${r.trafficLights}",
-                        deltaText = if (i == 0) "推荐" else "",
+                        deltaText = if (r.pathId == recommended) "推荐" else "",
                     )
                 }
-                if (CarMapControl.onOpenRouteSelect != null) {
-                    CarMapControl.openPreNavSelect(
-                        rows, dest, routes.associate { it.pathId to it.points }, name,
-                        routes.associate { it.pathId to it.roads }
-                    )
-                    Log.i("CarRouteStarter", "pre-nav select: ${rows.size} routes")
-                } else {
-                    // 无选路屏钩子（手机独立）：直接采纳推荐路线，避免静默挂起
-                    Log.i(
-                        "CarRouteStarter",
-                        "phone fallback: auto-commit recommended route ${routes[0].pathId}"
-                    )
-                    NaviSession.start(
-                        context, naviEmulatorMode(context), dest, initialPathId = routes[0].pathId,
-                        destinationName = name.orEmpty()
-                    )
-                }
+                CarMapControl.openPreNavSelect(rows, routes.associate { it.pathId to it.points },
+                    routes.associate { it.pathId to it.roads }, commit)
             } else {
-                NaviSession.start(
-                    context, naviEmulatorMode(context), dest,
-                    initialPathId = routes?.firstOrNull()?.pathId,
-                    destinationName = name.orEmpty()
-                )
+                val route = routes.firstOrNull { it.pathId == recommended } ?: routes.first()
+                commit(route.pathId)
             }
         }
     }
 
-    /** 导航前选路行点击：以对应路线发起导航（引擎导航前 selectRouteId 生效）。 */
-    fun commitPreNav(pathId: Int) {
-        val ctx = appContext ?: return
-        val dest = CarMapControl.preNavDest ?: return
-        val name = CarMapControl.preNavDestName
-        Log.i("CarRouteStarter", "commitPreNav pathId=$pathId")
-        NaviSession.start(
-            ctx, naviEmulatorMode(ctx), dest, initialPathId = pathId,
-            destinationName = name.orEmpty()
-        )
+    private fun validRoutes(group: AMapNaviPathGroup): List<PlannedRoute> =
+        (0 until group.pathCount).mapNotNull { index ->
+            val path = group.getPath(index) ?: return@mapNotNull null
+            if (path.allLength <= 0 || path.allTime <= 0 || path.coordList.orEmpty().size < 2) {
+                return@mapNotNull null
+            }
+            PlannedRoute(12 + index, path, includeRoads = true)
+        }
+
+    private fun startSelected(ctx: Context, dest: LatLng, name: String?, group: AMapNaviPathGroup, id: Int) {
+        val wasCruising = CruiseSession.isActive
+        if (wasCruising) CruiseSession.stop()
+        val started = NaviSession.start(ctx, naviEmulatorMode(ctx), dest, initialPathId = id,
+            destinationName = name.orEmpty(), plannedGroup = group)
+        Log.i("CarRouteStarter", "commitPreNav pathId=$id started=$started")
+        if (!started) {
+            if (wasCruising) CruiseSession.start(ctx)
+            showFailure(ctx, "未能启动导航，请重试")
+        }
     }
 
-    /** 无会话位置时取车机 GPS，再退回已转换为 GCJ-02 的系统最近定位。 */
-    private fun currentLocation(context: Context): LatLng? {
-        CarSensorRelay.location.value?.let { fix ->
-            val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(fix.latitude, fix.longitude)
-            return LatLng(gcj.lat, gcj.lng)
+    private fun showFailure(ctx: Context, message: String) {
+        CarMapControl.setSearchStatus(message)
+        if (!CarMapControl.carConnected.value) {
+            android.widget.Toast.makeText(ctx, message, android.widget.Toast.LENGTH_SHORT).show()
         }
-        return SystemLocations.lastKnownGcj(context)
+        statusReset = scope.launch {
+            delay(3_000L)
+            if (CarMapControl.searchStatus.value == message) CarMapControl.setSearchStatus(null)
+        }
+    }
+
+    private data class Origin(val point: LatLng, val source: String)
+
+    private suspend fun awaitOrigin(context: Context): Origin? {
+        currentOrigin(context)?.let { return it }
+        // 首次启动或定位断流时，主动短暂请求定位；不能用无时效限制的启动缓存。
+        val listener = LocationListener { }
+        SystemLocations.request(context, listener, seed = false, minDistanceMeters = 0f)
+        return try {
+            withTimeoutOrNull(4_000L) {
+                var origin = currentOrigin(context)
+                while (origin == null) {
+                    delay(250L)
+                    origin = currentOrigin(context)
+                }
+                origin
+            }
+        } finally {
+            SystemLocations.cancel(context, listener)
+        }
+    }
+
+    private fun currentOrigin(context: Context): Origin? {
+        CruiseSession.currentLocation()?.coord?.let { fix ->
+            val live = LatLng(fix.latitude, fix.longitude)
+            val shown = CarMapControl.presentation?.displayedCruisePosition()
+            if (shown != null && cumulativeMeters(listOf(live, shown)).last() <= 20.0) {
+                return Origin(shown, "cruise-display")
+            }
+            return Origin(live, "cruise-fix")
+        }
+        NaviSession.currentLocation()?.coord?.let {
+            return Origin(LatLng(it.latitude, it.longitude), "navigation-fix")
+        }
+        DrivingLocation.freshCarFix()?.takeIf { DrivingLocation.isPrecise(it) }?.let {
+            return Origin(DrivingLocation.toMapPoint(it), "car-gps")
+        }
+        return DrivingLocation.freshSystemPosition(context)?.let { Origin(it, "system-gps") }
     }
 
     internal fun isEmulatorDevice(): Boolean =

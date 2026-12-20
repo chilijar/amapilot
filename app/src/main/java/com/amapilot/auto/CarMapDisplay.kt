@@ -24,6 +24,7 @@ import com.amap.api.maps.model.MarkerOptions
 import com.amap.api.maps.model.MyLocationStyle
 import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
+import com.amapilot.map.DrivingLocation
 import com.amapilot.map.carAwareGpsSource
 import com.amapilot.navigation.ActiveDrivePreview
 import com.amapilot.navigation.PlannedRoute
@@ -299,23 +300,17 @@ object CarMapControl {
     /** 导航前选路模式：routeSelect 行来自算路结果（非导航中引擎备选）。 */
     @Volatile var preNavSelectMode: Boolean = false
 
-    /** 预导航选路的目标点（commitPreNav 发起导航用）。 */
-    @Volatile var preNavDest: com.amap.api.maps.model.LatLng? = null
-
-    /** 预导航选路的目标点展示名（随 [preNavDest] 同步置/清；null=未知）。 */
-    @Volatile var preNavDestName: String? = null
+    private var confirmPreNavRoute: ((Int) -> Unit)? = null
 
     /** 导航前选路：先展示全部备选，明确选中后才可确认发起导航。 */
     internal fun openPreNavSelect(
         rows: List<RouteSelOption>,
-        dest: com.amap.api.maps.model.LatLng,
-        paths: Map<Int, List<LatLng>> = emptyMap(),
-        destName: String?,
+        paths: Map<Int, List<LatLng>>,
         roads: Map<Int, Map<RouteEdge, RouteRoad>>,
+        onConfirm: (Int) -> Unit,
     ) {
         selectionRoads = roads
-        preNavDest = dest
-        preNavDestName = destName
+        confirmPreNavRoute = onConfirm
         preNavSelectMode = true
         previewRouteId.value = null
         routeSelect.value = rows
@@ -483,7 +478,10 @@ object CarMapControl {
             return
         }
         if (preNavSelectMode) {
-            CarRouteStarter.commitPreNav(pathId)
+            val confirm = confirmPreNavRoute ?: return
+            exitRouteSelect()
+            confirm(pathId)
+            return
         } else if (pathId != 0) {
             val snapshot = activeDrivePreview ?: return
             val group = independentRoutes ?: return
@@ -505,8 +503,7 @@ object CarMapControl {
         routeSelectStatus.value = null
         previewRouteId.value = null
         preNavSelectMode = false
-        preNavDest = null
-        preNavDestName = null
+        confirmPreNavRoute = null
         routeSelect.value = null
         selPaths = emptyMap()
         selectionRoads = emptyMap()
@@ -2464,7 +2461,7 @@ class CarMapPresentation(
         val navi = NaviSession.isActive
         val cruise = com.amapilot.navigation.CruiseSession.isActive
         val loc = when {
-            navi -> NaviSession.location.value
+            navi -> NaviSession.currentLocation()
             cruise -> com.amapilot.navigation.CruiseSession.currentLocation()
             else -> null
         }
@@ -2488,20 +2485,16 @@ class CarMapPresentation(
             }
             return FollowFix(c.latitude, c.longitude, bearing, speedKmh, maneuverRemain)
         }
-        CarSensorRelay.location.value?.takeIf {
-            System.currentTimeMillis() - it.time in 0L..5_000L
-        }?.let { fix ->
-            val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
-                fix.latitude, fix.longitude
-            )
+        DrivingLocation.freshCarFix()?.let { fix ->
+            val point = DrivingLocation.toMapPoint(fix)
             val bearing = if (fix.bearing in 0.1f..359.9f) fix.bearing else lastHeading
-            return FollowFix(gcj.lat, gcj.lng, bearing, 0f, Float.MAX_VALUE)
+            return FollowFix(point.latitude, point.longitude, bearing, 0f, Float.MAX_VALUE)
         }
         // 系统 GPS lastKnown（GCJ）：硬闪断路径的兜底——宿主销毁链已停巡航/中继，
         // 会话 StateFlow 冻结在断开前位置（P1），而手机 GPS 期间仍在走（lastKnown=
         // 当前位 P2）。取 stale 会话值会精确复现「回旧位再跳当前」。
         runCatching {
-            com.amapilot.map.SystemLocations.lastKnownGcj(context, maxAgeMs = 5_000L)
+            DrivingLocation.freshSystemPosition(context)
         }.getOrNull()?.let { gcj ->
             return FollowFix(gcj.latitude, gcj.longitude, lastHeading, lastSpeedKmh, Float.MAX_VALUE)
         }

@@ -145,13 +145,10 @@ object SystemLocations {
             candidates.maxByOrNull { it.time }
         } else {
             candidates.filter { nowNs - it.elapsedRealtimeNanos in 0L..maxAgeMs * 1_000_000L }
-                .filter { it.hasAccuracy() && it.accuracy <= 40f }
+                .filter { DrivingLocation.isPrecise(it) }
                 .maxByOrNull { it.elapsedRealtimeNanos }
         } ?: return null
-        val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
-            best.latitude, best.longitude
-        )
-        return com.amap.api.maps.model.LatLng(gcj.lat, gcj.lng)
+        return DrivingLocation.toMapPoint(best)
     }
 
     /** 注销位置更新（任意 context 拿到的 LocationManager 为同一实例）。 */
@@ -164,12 +161,10 @@ object SystemLocations {
     /** 系统 [Location] 转高德 [AMapLocation]：WGS84 → GCJ-02 必须转换，
      *  否则国内有数百米系统性偏移。 */
     fun toAMapLocation(location: Location): AMapLocation {
-        val gcj = com.amapilot.share.CoordConverter.wgs84ToGcj02(
-            location.latitude, location.longitude
-        )
+        val gcj = DrivingLocation.toMapPoint(location)
         return AMapLocation("sys").apply {
-            latitude = gcj.lat
-            longitude = gcj.lng
+            latitude = gcj.latitude
+            longitude = gcj.longitude
             accuracy = location.accuracy
             speed = location.speed
             bearing = location.bearing

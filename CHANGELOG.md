@@ -7,6 +7,28 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.30.4] - 2026-12-20
+
+### Fixed
+
+- Android Auto plans routes from search results while cruise or guidance is
+  still active. Navigation starts only after a valid route is available, and
+  the trip card starts with the selected route's distance and travel time.
+- Route planning requires a fresh starting position. If the car has moved too
+  far from that position by the time a route is confirmed, the app calculates
+  again from the current position.
+
+### Changed
+
+- Cruise, navigation, and car route planning share location freshness and
+  coordinate conversion rules. Cruise and navigation share wheel-speed priority
+  and parking display logic while retaining their respective fallback sources.
+
+### Still to check on a real car
+
+- Time from selecting a search result to seeing routes, and the starting point
+  when transitioning from cruise to navigation.
+
 ## [0.30.3] - 2026-12-20
 
 ### Fixed
