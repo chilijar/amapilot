@@ -128,11 +128,14 @@ app/src/main/java/com/amapilot/
   复读）。区内时长 <5s 的毛刺进出不出事件。偏航到重算完成间 `curLink` 是旧路线残影 =
   盲窗（读不到不退出，路名兜底维持）。进/出区日志带 own/class/road 三值（真车验证走
   哪条判据；若 ownershipType 全覆盖可删路名兜底收窄误伤）。
-- **底图字号无 API** → 车机 MapView 几何缩放 `MAP_VIEW_SCALE=0.6`（按 1/SCALE 尺寸布局 +
+- **底图字号**：车机 MapView 几何缩放 `MAP_VIEW_SCALE=0.6`（按 1/SCALE 尺寸布局 +
   pivot(0,0) scaleX/Y），地名缩到接近卡片字号。全部补偿链：线宽 `glw()`、徽标/箭头位图
   ×1/SCALE、`setPointToCenter`/bounds 留白 ÷SCALE、`hitRouteLine` 的 toScreenLocation
   ×SCALE；`MapHolder.reset` 归 1 供手机屏复用。GL 表面超 2048 时 `mapViewScale` 按
   `max(0.6, W/2048, H/2048)` 抬高（真车 1920 宽会超 buffer 上限、右侧裁切）。
+  冷建地图在 GL Surface 挂载前用 `setCustomScreenDensity` 按 16sp 的副标题标尺校准：
+  `16sp 的像素数/16 × 1.20/mapViewScale`，使渲染缓冲区尺寸不决定字形大小。
+  SDK 参数只在引擎创建时读取；保留热换 Surface，Compose 和宿主仍使用原有 VD dpi。
 - **VD 密度对齐宿主 dpi**：VD 密度跟随 `SurfaceContainer.getDpi()`（异常兜底 160），
   引擎地名/Compose dp·sp 与宿主 chrome 同基准。`px==dp` 仅密度 160 成立，三条换算边界：
   ①Compose 叠加层 metrics 经 `CarScreenMetrics.scaledBy(160/D)` 归 dp；②`handleClick`
@@ -795,8 +798,10 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   （`Action.BACK`）；`setLoading(true)` 与 `setItemList` 互斥；`onGetTemplate` 不得外抛
   （违者崩溃 + 宿主错误屏）。
 - **车机端发起导航必须经 `CarRouteStarter`**：以新鲜会话位置为起点（优先使用仍和巡航
-  实时定位一致的显示位），车机/系统 GPS 兜底统一转 GCJ-02。定位缺失时短暂请求位置，
-  不使用无时效限制的缓存。用 `independentCalculateRoute` 先算路，等待期间旧会话继续提供
+  实时定位一致的显示位），车机/系统 GPS 兜底统一转 GCJ-02。精确定位暂不可用时，
+  算路可采用 60 秒内绘制的车标；无近期车标时，使用 60 秒内、精度 ≤100m 的系统定位
+  （例如停车时的网络定位）。这两个备用起点不改变导航定位。
+  无合格起点时短暂请求位置，不使用无时效限制的缓存。用 `independentCalculateRoute` 先算路，等待期间旧会话继续提供
   定位；无有效路线时不启动。确认时若起点已移动超过 100m，按新车位重算。诊断日志
   `route origin` / `route plan completed` 记录来源和耗时。
 - **预导航选路**：算路期间 pill「算路中…」；多路线 push 选路屏并保留独立路线组，二次

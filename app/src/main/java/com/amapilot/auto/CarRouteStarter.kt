@@ -21,11 +21,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** 车机搜索、分享地点：先独立算出有效路线，确认后才交接导航。 */
 object CarRouteStarter {
     private const val PLAN_ORIGIN_MAX_DRIFT_M = 100.0
+    // Indoor or parked phones can publish network fixes tens of seconds apart.
+    private const val FALLBACK_ORIGIN_MAX_AGE_MS = 60_000L
+    private const val FALLBACK_ORIGIN_MAX_ACCURACY_M = 100f
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var planning: Job? = null
     private var statusReset: Job? = null
@@ -47,15 +51,29 @@ object CarRouteStarter {
                 showFailure(ctx, "尚未获取当前位置，请稍后重试")
                 return@launch
             }
-            Log.i("CarRouteStarter", "route origin (${origin.source}): ${origin.point}")
+            val locatedAt = SystemClock.elapsedRealtime()
+            Log.i("CarRouteStarter", "route origin (${origin.source}): ${origin.point} wait=${locatedAt - begin}ms")
             val engine = AMapNavi.getInstance(ctx)
             val strategy = Prefs.routeStrategyInt(ctx)
             val group = withTimeoutOrNull(12_000L) {
                 engine.previewDriveRoutes(origin.point, dest, emptyList(), strategy)
             }
-            val routes = group?.let { validRoutes(it) }.orEmpty()
-            Log.i("CarRouteStarter", "route plan completed in ${SystemClock.elapsedRealtime() - begin}ms " +
-                "options=${routes.size}")
+            val calculatedAt = SystemClock.elapsedRealtime()
+            val hasRoutePicker = CarMapControl.onOpenRouteSelect != null
+            val prepared = withContext(Dispatchers.Default) {
+                val routes = group?.let { validRoutes(it, includeRoads = hasRoutePicker) }.orEmpty()
+                val paths = routes.associate { it.pathId to it.points }
+                val roads = routes.associate { it.pathId to it.roads }
+                val graphics = if (hasRoutePicker && routes.size > 1) {
+                    RouteSelectGraphics(paths, routes.map { it.pathId }, routeSelectRuns(paths, roads))
+                } else null
+                PreparedRoutes(routes, roads, graphics)
+            }
+            val routes = prepared.routes
+            val readyAt = SystemClock.elapsedRealtime()
+            Log.i("CarRouteStarter", "route plan completed in ${readyAt - begin}ms " +
+                "location=${locatedAt - begin}ms sdk=${calculatedAt - locatedAt}ms " +
+                "prepare=${readyAt - calculatedAt}ms options=${routes.size}")
             if (group == null || routes.isEmpty()) {
                 showFailure(ctx, "未找到可导航路线，请重试")
                 return@launch
@@ -74,7 +92,8 @@ object CarRouteStarter {
                     startSelected(ctx, dest, name, group, pathId)
                 }
             }
-            if (routes.size > 1 && CarMapControl.onOpenRouteSelect != null) {
+            val graphics = prepared.graphics
+            if (graphics != null && CarMapControl.onOpenRouteSelect != null) {
                 val rows = routes.mapIndexed { i, r ->
                     RouteSelOption(
                         pathId = r.pathId,
@@ -86,8 +105,8 @@ object CarRouteStarter {
                         deltaText = if (r.pathId == recommended) "推荐" else "",
                     )
                 }
-                CarMapControl.openPreNavSelect(rows, routes.associate { it.pathId to it.points },
-                    routes.associate { it.pathId to it.roads }, commit)
+                CarMapControl.openPreNavSelect(rows, graphics.paths, prepared.roads, commit, graphics)
+                Log.i("CarRouteStarter", "route picker dispatched after ${SystemClock.elapsedRealtime() - readyAt}ms")
             } else {
                 val route = routes.firstOrNull { it.pathId == recommended } ?: routes.first()
                 commit(route.pathId)
@@ -95,13 +114,19 @@ object CarRouteStarter {
         }
     }
 
-    private fun validRoutes(group: AMapNaviPathGroup): List<PlannedRoute> =
+    private data class PreparedRoutes(
+        val routes: List<PlannedRoute>,
+        val roads: Map<Int, Map<com.amapilot.navigation.RouteEdge, com.amapilot.navigation.RouteRoad>>,
+        val graphics: RouteSelectGraphics?,
+    )
+
+    private fun validRoutes(group: AMapNaviPathGroup, includeRoads: Boolean): List<PlannedRoute> =
         (0 until group.pathCount).mapNotNull { index ->
             val path = group.getPath(index) ?: return@mapNotNull null
             if (path.allLength <= 0 || path.allTime <= 0 || path.coordList.orEmpty().size < 2) {
                 return@mapNotNull null
             }
-            PlannedRoute(12 + index, path, includeRoads = true)
+            PlannedRoute(12 + index, path, includeRoads = includeRoads)
         }
 
     private fun startSelected(ctx: Context, dest: LatLng, name: String?, group: AMapNaviPathGroup, id: Int) {
@@ -163,7 +188,15 @@ object CarRouteStarter {
         DrivingLocation.freshCarFix()?.takeIf { DrivingLocation.isPrecise(it) }?.let {
             return Origin(DrivingLocation.toMapPoint(it), "car-gps")
         }
-        return DrivingLocation.freshSystemPosition(context)?.let { Origin(it, "system-gps") }
+        DrivingLocation.freshSystemPosition(context)?.let { return Origin(it, "system-gps") }
+        // Keep the preview aligned with the last car marker when no fresh fix is available.
+        CarMapControl.presentation?.recentDisplayedPosition(FALLBACK_ORIGIN_MAX_AGE_MS)?.let {
+            return Origin(it, "map-display")
+        }
+        // A bounded fallback for route planning only; it does not drive the navigation position.
+        return SystemLocations.lastKnownGcj(
+            context, FALLBACK_ORIGIN_MAX_AGE_MS, FALLBACK_ORIGIN_MAX_ACCURACY_M,
+        )?.let { Origin(it, "system-recent") }
     }
 
     internal fun isEmulatorDevice(): Boolean =

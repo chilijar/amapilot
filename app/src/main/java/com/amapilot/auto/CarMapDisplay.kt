@@ -308,6 +308,7 @@ object CarMapControl {
         paths: Map<Int, List<LatLng>>,
         roads: Map<Int, Map<RouteEdge, RouteRoad>>,
         onConfirm: (Int) -> Unit,
+        preparedGraphics: RouteSelectGraphics,
     ) {
         selectionRoads = roads
         confirmPreNavRoute = onConfirm
@@ -317,6 +318,7 @@ object CarMapControl {
         // 备选线 + 序号徽标上图。select 早于地图就绪时 enterRouteSelect 会早退，
         // 先落 selPaths 缓存供 mapLoaded 重入
         selPaths = paths
+        selectGraphics.value = preparedGraphics
         if (paths.isNotEmpty()) {
             presentation?.enterRouteSelect(paths, rows)
         }
@@ -1148,6 +1150,16 @@ class CarMapPresentation(
         if (CarRouteStarter.isEmulatorDevice()) forceContinuousRender(view)
 
         val map = view.map
+        // SDK 只在 GL 引擎创建时读取密度，必须在 Surface 挂载前下发。
+        val metrics = CarMapControl.metrics.value
+        mapViewScale = safeMapScale(metrics.width, metrics.height)
+        val referenceTextPx = android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP, 16f, context.resources.displayMetrics,
+        )
+        val mapDensity = carMapLabelDensity(referenceTextPx, mapViewScale)
+        map.setCustomScreenDensity(mapDensity)
+        Log.i(TAG, "map label density: ${metrics.width}x${metrics.height} viewScale=$mapViewScale " +
+            "referenceTextPx=$referenceTextPx density=$mapDensity")
         aMap = map
         applyMapDayNight()
         // 同步渲染暂停态：共享 MapView 可能被上一 Presentation/手机前台暂停留在
@@ -1262,21 +1274,17 @@ class CarMapPresentation(
 
         // MapView 几何缩放（[mapViewScale]）：1/SCALE 尺寸布局 + pivot 0,0 缩放，
         // 底图地名字体等比缩小到接近卡片字号；GL 表面填充开销 1/SCALE²
-        val dm = context.resources.displayMetrics
-        val scaled = dm.widthPixels > 0 && dm.heightPixels > 0
-        if (scaled) {
-            mapViewScale = safeMapScale(dm.widthPixels, dm.heightPixels)
-            view.pivotX = 0f
-            view.pivotY = 0f
-            view.scaleX = mapViewScale
-            view.scaleY = mapViewScale
-        }
+        val scaled = metrics.width > 0 && metrics.height > 0
+        view.pivotX = 0f
+        view.pivotY = 0f
+        view.scaleX = mapViewScale
+        view.scaleY = mapViewScale
         root.apply {
             addView(
                 view,
                 android.widget.FrameLayout.LayoutParams(
-                    if (scaled) (dm.widthPixels / mapViewScale).toInt() else -1,
-                    if (scaled) (dm.heightPixels / mapViewScale).toInt() else -1
+                    if (scaled) (metrics.width / mapViewScale).toInt() else -1,
+                    if (scaled) (metrics.height / mapViewScale).toInt() else -1
                 )
             )
         }
@@ -1336,6 +1344,7 @@ class CarMapPresentation(
     }
 
     override fun dismiss() {
+        panTarget = null
         deferredMapDead = true
         if (CarMapControl.presentation === this) {
             CarMapControl.presentation = null
@@ -1530,6 +1539,14 @@ class CarMapPresentation(
         if (com.amapilot.navigation.CruiseSession.currentLocation() == null ||
             !surfaceAttached || !mapLoaded || !CarMapControl.carSessionActive.value ||
             lastCruiseFrameAt == 0L || SystemClock.elapsedRealtime() - lastCruiseFrameAt > 3_000L
+        ) return null
+        return arrowMarker?.position
+    }
+
+    /** 最近实际绘制的车标；搜索模板暂时收回 Surface 时仍可用。 */
+    internal fun recentDisplayedPosition(maxAgeMs: Long): LatLng? {
+        if (!mapLoaded || !CarMapControl.carConnected.value || NaviSession.isActive ||
+            lastPosTimeMs == 0L || SystemClock.elapsedRealtime() - lastPosTimeMs !in 0L..maxAgeMs
         ) return null
         return arrowMarker?.position
     }
@@ -2050,26 +2067,40 @@ class CarMapPresentation(
         showOverview()
     }
 
-    /** 宿主 scroll distance 与手指位移反向；从实际相机锚点逆投影，保留当前航向和俯仰。 */
+    private var panTarget: LatLng? = null
+
+    /** 将每笔宿主位移换算为地图平移，从已提交的目标继续移动。 */
     fun scrollBy(dx: Float, dy: Float) {
-        if (!mapLoaded || !dx.isFinite() || !dy.isFinite() || (dx == 0f && dy == 0f)) return
+        if (!surfaceAttached || !mapLoaded || !dx.isFinite() || !dy.isFinite() ||
+            (dx == 0f && dy == 0f)
+        ) return
         val map = aMap ?: return
-        if (userCamLastGestureMs == 0L) {
+        if (panTarget == null) {
             map.stopAnimation()
             centerAnim?.cancel()
         }
+        val camera = map.cameraPosition
+        val projection = map.projection
+        // 宿主不给触点，3D 下用车位所在的近处地面作为参照，避免从远处取景中心
+        // 换算时把近处地图的位移放大。俯视时沿用取景中心。
+        val anchor = projection.toScreenLocation(camera.target)
+        if (camera.tilt > 0f) {
+            anchor.y += (aheadPx(CarMapControl.metrics.value) / mapViewScale).toInt()
+        }
+        val from = projection.fromScreenLocation(anchor) ?: return
+        val to = projection.fromScreenLocation(android.graphics.Point(
+            anchor.x + kotlin.math.round(dx / mapViewScale).toInt(),
+            anchor.y + kotlin.math.round(dy / mapViewScale).toInt(),
+        )) ?: return
+        // GL 可能尚未显示上一笔。投影只负责换算位移，目标从上一笔提交的位置继续。
+        val base = panTarget ?: camera.target
+        val target = LatLng(base.latitude + (to.latitude - from.latitude),
+            base.longitude + (to.longitude - from.longitude))
+        panTarget = target
         follow = false
         CarMapControl.followPaused.value = true
         userCamLastGestureMs = SystemClock.elapsedRealtime()
         panAccumPx += kotlin.math.abs(dx) + kotlin.math.abs(dy)
-
-        val camera = map.cameraPosition
-        val projection = map.projection
-        val anchor = projection.toScreenLocation(camera.target)
-        val target = projection.fromScreenLocation(android.graphics.Point(
-            anchor.x + kotlin.math.round(dx / mapViewScale).toInt(),
-            anchor.y + kotlin.math.round(dy / mapViewScale).toInt(),
-        )) ?: return
         map.moveCamera(CameraUpdateFactory.newLatLng(target))
     }
 
@@ -2162,6 +2193,7 @@ class CarMapPresentation(
 
     /** 退出选路：灰线清除，回跟随并飞回车位（ticker ≤1s 内恢复 3D 车头向上）。 */
     fun exitRouteSelect() {
+        panTarget = null
         setGuidanceLinesVisible(true)
         altLinePoints = emptyMap()
         follow = true
@@ -2235,6 +2267,7 @@ class CarMapPresentation(
     ): Boolean {
         val animate = routeViewport == null
         val span = frameSpanOf(paths) ?: return false
+        panTarget = null
         val m = CarMapControl.metrics.value
         val padView = padPx / mapViewScale
         val availW = ((routeViewport?.width ?: m.contentWidth) / mapViewScale - 2 * padView).coerceAtLeast(60f)
@@ -2317,6 +2350,7 @@ class CarMapPresentation(
         if (!mapLoaded) return
         val full = NaviSession.routePoints.value ?: return
         if (full.size < 2) return
+        panTarget = null
         follow = false
         val a = aMap ?: return
         a.moveCamera(CameraUpdateFactory.changeTilt(0f))
@@ -2358,6 +2392,7 @@ class CarMapPresentation(
 
     /** 回正到最近位置并恢复跟随（新 presentation 未收过定位时兜底取已知位置）。 */
     fun recenterToLast() {
+        panTarget = null
         follow = true
         manualZoomUntilMs = 0L
         userCamLastGestureMs = 0L
@@ -2409,6 +2444,7 @@ class CarMapPresentation(
     /** 跟随开关：关闭后锁定视角，重新开启时回正到最近位置。 */
     fun toggleFollow() {
         follow = !follow
+        if (follow) panTarget = null
         if (follow && (lastLat != 0.0 || lastLng != 0.0)) {
             aMap?.animateCamera(CameraUpdateFactory.newLatLng(LatLng(lastLat, lastLng)))
         }
@@ -2416,6 +2452,7 @@ class CarMapPresentation(
 
     /** Surface 摘除：暂停渲染（引擎/状态全保留）。 */
     fun onSurfaceDetached() {
+        panTarget = null
         surfaceAttached = false
         lastCruiseFrameAt = 0L
         pauseRendering()
@@ -2520,6 +2557,7 @@ class CarMapPresentation(
     }
 
     fun onSurfaceResized() {
+        panTarget = null
         // 超宽屏/宿主多窗口：MapView 布局尺寸在 onCreate 定死，resize 后不重布局则露窗底灰边。
         // **尺寸取权威值 [CarMapControl.metrics]**（attachSurface 在 VD resize 后、本方法前
         // 已写入新表面尺寸；安全网调用方同序）——勿读 context.resources.displayMetrics：

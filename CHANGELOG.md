@@ -7,6 +7,28 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.30.5] - 2026-12-21
+
+### Fixed
+
+- Android Auto map panning carries each gesture delta forward from the last
+  requested camera position, reducing lost movement during fast swipes.
+- Car route planning can start from the recent position shown by the car
+  marker, or a recent phone location, when a precise live fix is unavailable.
+  Route confirmation still checks for movement away from the planning origin.
+
+### Changed
+
+- Increased car map label size and calibrated it against display text density
+  when initializing the map, compensating for the map rendering scale.
+- Route selection graphics are prepared off the main thread, and diagnostics
+  distinguish location wait, SDK routing, and route preparation time.
+
+### Still to check on a real car
+
+- Panning and label readability on ChairPlay, and route planning while parked
+  with intermittent positioning.
+
 ## [0.30.4] - 2026-12-20
 
 ### Fixed

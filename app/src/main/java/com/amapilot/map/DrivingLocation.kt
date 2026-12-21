@@ -11,14 +11,14 @@ import com.amapilot.share.CoordConverter
 internal object DrivingLocation {
     const val MAX_FIX_AGE_MS = 5_000L
     const val NETWORK_LOCATION = 1
-    private const val MAX_ACCURACY_METERS = 40f
+    const val MAX_ACCURACY_METERS = 40f
 
     /** SDK fixes and projected car fixes expose a wall-clock timestamp. */
     fun isRecent(timeMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean =
         timeMs > 0 && nowMs - timeMs in 0L..MAX_FIX_AGE_MS
 
-    fun isPrecise(fix: Location): Boolean =
-        fix.hasAccuracy() && fix.accuracy in 0f..MAX_ACCURACY_METERS
+    fun isPrecise(fix: Location, maxAccuracyMeters: Float = MAX_ACCURACY_METERS): Boolean =
+        fix.hasAccuracy() && fix.accuracy in 0f..maxAccuracyMeters
 
     fun isPrecise(fix: AMapNaviLocation): Boolean =
         fix.locationType != NETWORK_LOCATION && fix.accuracy in 0f..MAX_ACCURACY_METERS

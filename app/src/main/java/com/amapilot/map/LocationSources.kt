@@ -131,7 +131,11 @@ object SystemLocations {
     /** 取最新 lastKnownLocation 并转 GCJ-02（切屏相机预设用，避免先跳引擎默认
      *  北京再跳回的闪变）。权限守卫同 [request]。 */
     @android.annotation.SuppressLint("MissingPermission")
-    fun lastKnownGcj(context: Context, maxAgeMs: Long? = null): com.amap.api.maps.model.LatLng? {
+    fun lastKnownGcj(
+        context: Context,
+        maxAgeMs: Long? = null,
+        maxAccuracyMeters: Float = DrivingLocation.MAX_ACCURACY_METERS,
+    ): com.amap.api.maps.model.LatLng? {
         if (!hasLocationPermission(context)) return null
         val lm =
             context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -145,7 +149,7 @@ object SystemLocations {
             candidates.maxByOrNull { it.time }
         } else {
             candidates.filter { nowNs - it.elapsedRealtimeNanos in 0L..maxAgeMs * 1_000_000L }
-                .filter { DrivingLocation.isPrecise(it) }
+                .filter { DrivingLocation.isPrecise(it, maxAccuracyMeters) }
                 .maxByOrNull { it.elapsedRealtimeNanos }
         } ?: return null
         return DrivingLocation.toMapPoint(best)
