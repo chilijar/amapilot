@@ -164,6 +164,10 @@ object CarMapControl {
     @Volatile
     private var railZone: Int = CarUiGeometry.SELF_RAIL_ZONE_DEFAULT
 
+    // The host reports a single left edge for the rail and trip card together.
+    // Remember the rail-only edge from the same split layout before guidance starts.
+    private var leadingRailArea: RouteSelectViewport? = null
+
     /** 宿主表面尺寸变化（`onSurfaceAvailable` 重派或 VD resize 后）；可见区未给过时按整屏处理。
      *
      *  @return 尺寸是否真的变了（调用方据此决定是否重解相机） */
@@ -171,6 +175,7 @@ object CarMapControl {
         if (width <= 0 || height <= 0) return false
         val cur = metrics.value
         if (cur.width == width && cur.height == height) return false
+        leadingRailArea = null
         // 保留宿主上次给的可见区内缩（按新尺寸重新夹取），别一 resize 就丢掉副窗口让位
         metrics.value = hostVisibleArea.value?.let { r ->
             CarScreenMetrics.of(width, height, r.left, r.top, r.right, r.bottom, railZone)
@@ -185,20 +190,31 @@ object CarMapControl {
 
     fun setVisibleArea(left: Int, top: Int, right: Int, bottom: Int) {
         val r = RouteSelectViewport(left, top, right, bottom)
-        if (hostVisibleArea.value == r) return
         val cur = metrics.value
         if (right - left < 40 || bottom - top < 40) {
             Log.w(TAG, "ignore degenerate visible area $r")
             return
         }
+        val areaChanged = hostVisibleArea.value != r
         hostVisibleArea.value = r
+        val leftInset = left - CarScreenMetrics.HOST_BASELINE_INSET
+        val rightInset = cur.width - right - CarScreenMetrics.HOST_BASELINE_INSET
+        val splitLayout = rightInset >= CarScreenMetrics.RIGHT_INSET_APPLY_MIN
+        if (!NaviSession.isActive && routeSelect.value == null && splitLayout &&
+            leftInset in CarUiGeometry.SELF_RAIL_ZONE_DEFAULT..CarScreenMetrics.HOST_CARD_LEFT_MIN
+        ) {
+            leadingRailArea = r
+        }
+        val leadingInset = leadingRailArea?.takeIf { splitLayout && it.right == right }
+            ?.let { it.left - CarScreenMetrics.HOST_BASELINE_INSET } ?: 0
         // rail 宽度自学习：右内缩（宿主原始值）落在 rail 区间则采纳较大者
         val prevZone = railZone
         railZone = CarUiGeometry.learnedRailZone(railZone, cur.width - right)
         if (railZone != prevZone) {
             Log.i(TAG, "rail zone learned: $prevZone -> $railZone (right inset ${cur.width - right})")
         }
-        val next = CarScreenMetrics.of(cur.width, cur.height, left, top, right, bottom, railZone)
+        val next = CarScreenMetrics.of(cur.width, cur.height, left, top, right, bottom, railZone, leadingInset)
+        if (!areaChanged && next == cur) return
         Log.i(
             TAG, "host visible area $r -> insets L${next.insetLeft} T${next.insetTop} " +
                 "R${next.insetRight} B${next.insetBottom} " +

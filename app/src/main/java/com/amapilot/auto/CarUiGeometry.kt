@@ -123,6 +123,7 @@ data class CarScreenMetrics(
             visibleRight: Int,
             visibleBottom: Int,
             railZone: Int = CarUiGeometry.SELF_RAIL_ZONE_DEFAULT,
+            leadingRailInset: Int = 0,
         ): CarScreenMetrics {
             val rawLeft = (visibleLeft - HOST_BASELINE_INSET).coerceAtLeast(0)
             return CarScreenMetrics(
@@ -130,8 +131,8 @@ data class CarScreenMetrics(
                 height = height,
                 // 左右：只吃超出宿主标称 padding 的部分（实体黑边 / 副窗口面板）
                 insetLeft = rawLeft,
-                // 软左缘：宿主卡列（>阈值）不计，顶部转向卡与水平取景中心仍用全宽
-                insetLeftSoft = if (rawLeft > HOST_CARD_LEFT_MIN) 0 else rawLeft,
+                // 行程卡列整体不计，但保留已经观测到的左侧地图按钮占位。
+                insetLeftSoft = if (rawLeft > HOST_CARD_LEFT_MIN) leadingRailInset else rawLeft,
                 // 卡列模式在 px 空间一次定死（dp 归一后阈值比较会串单位）
                 hostCardColumn = rawLeft > HOST_CARD_LEFT_MIN,
                 // 右：只认真侧面板；右竖排 rail 的 76px 随 chrome hide/show 振荡，
@@ -277,15 +278,15 @@ object CarUiGeometry {
 
     fun navCardX(m: CarScreenMetrics): Int = m.left + EDGE_MARGIN
 
-    /** 转向卡左缘 = 软左缘（宿主复合卡列不计，保持左上对齐）。 */
-    fun turnCardX(m: CarScreenMetrics): Int = m.leftSoft + EDGE_MARGIN
+    /** 宿主行程卡使用其可见区基线边距；自绘卡沿用自身边距。 */
+    fun turnCardX(m: CarScreenMetrics): Int = m.leftSoft +
+        if (m.hostCardColumn) CarScreenMetrics.HOST_BASELINE_INSET else EDGE_MARGIN
 
     /** 转向卡宽：宿主复合卡模式 = 与宿主卡等宽（随其上报跟宽）；否则同 [navCardWidth]。 */
     fun turnCardWidth(m: CarScreenMetrics): Int =
         if (m.hostCardColumn) {
-            (m.insetLeft - 10)
-                .coerceAtMost(m.contentWidth - 2 * EDGE_MARGIN)
-                .coerceAtLeast(CarScreenMetrics.MIN_WIDTH)
+            val available = (m.right - turnCardX(m) - EDGE_MARGIN).coerceAtLeast(1)
+            (m.insetLeft - turnCardX(m)).coerceIn(minOf(CarScreenMetrics.MIN_WIDTH, available), available)
         } else {
             navCardWidth(m)
         }

@@ -16,6 +16,8 @@
 - Car route planning can start from the recent position shown by the car
   marker, or a recent phone location, when a precise live fix is unavailable.
   Route confirmation still checks for movement away from the planning origin.
+- The Android Auto turn card aligns with both edges of the host trip card,
+  accounting for left-side map controls when their inset is available.
 
 ### Changed
 

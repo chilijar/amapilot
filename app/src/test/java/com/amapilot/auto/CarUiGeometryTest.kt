@@ -320,7 +320,7 @@ class CarUiGeometryTest {
         val m = CarScreenMetrics.of(800, 400, 344, 12, 788, 388)
         assertEquals(332, m.insetLeft)
         assertEquals(0, m.insetLeftSoft)
-        assertEquals(g.EDGE_MARGIN, g.turnCardX(m))
+        assertEquals(CarScreenMetrics.HOST_BASELINE_INSET, g.turnCardX(m))
         assertEquals(344 - 12 + g.EDGE_MARGIN, g.navCardX(m))
         assertTrue("取景中心回全宽中点", m.centerX in 380..420)
         // 副窗口小左内缩仍两边都让
@@ -328,7 +328,7 @@ class CarUiGeometryTest {
         assertEquals(10, side.insetLeftSoft)
         assertEquals(10 + g.EDGE_MARGIN, g.turnCardX(side))
         // 宿主卡列模式：转向卡与宿主卡等宽（左内缩即卡柱宽），微档/按钮让开
-        assertEquals(322, g.turnCardWidth(m))
+        assertEquals(320, g.turnCardWidth(m))
         // 密度不变性（VD 密度对齐）：hostCardColumn 标志在 px 空间于 of() 判定、
         // scaledBy 原样传递——dp 归一后不得与 px 标定的阈值直接比较（否则
         // rawLeft=118（无卡列）×D=120 → dp=157>HOST_CARD_LEFT_MIN 误判翻转）
@@ -339,9 +339,19 @@ class CarUiGeometryTest {
         assertFalse(noCard.scaledBy(160f / 120f).hostCardColumn)
         // 等宽定稿在 dp 空间同样成立：宿主卡模式随 insetLeft 走（px→dp 往返守恒）
         val dp = m.scaledBy(160f / 120f)
-        assertEquals(dp.insetLeft - 10, g.turnCardWidth(dp))
+        assertEquals(dp.insetLeft, g.turnCardX(dp) + g.turnCardWidth(dp))
         // 无宿主卡列：与自绘行程卡同宽
         assertEquals(g.navCardWidth(side), g.turnCardWidth(side))
+    }
+
+    @Test
+    fun leftRailKeepsTurnCardAlignedWithTripCardInSplitView() {
+        val m = CarScreenMetrics.of(1816, 1056, 516, 16, 1176, 1040, leadingRailInset = 88)
+        assertEquals(100, g.turnCardX(m))
+        assertEquals(404, g.turnCardWidth(m))
+        val withoutRail = CarScreenMetrics.of(1816, 1056, 428, 16, 1176, 1040)
+        assertEquals(g.turnCardWidth(withoutRail), g.turnCardWidth(m))
+        assertEquals(88, g.turnCardX(m) - g.turnCardX(withoutRail))
     }
 
     // ── 3. 多窗口：矮窗（卡高三档退化） ──
