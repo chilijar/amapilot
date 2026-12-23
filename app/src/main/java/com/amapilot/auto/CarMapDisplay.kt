@@ -382,14 +382,32 @@ object CarMapControl {
 
     val cameraMode = kotlinx.coroutines.flow.MutableStateFlow(CameraMode.FOLLOW)
 
-    /** 跟随被拖偏/全览暂停（FOLLOW 态再点 toggle = 回正而非切态）。 */
+    /** 跟随被拖偏/全览暂停（FOLLOW/NORTH 态再点 toggle = 回当前态而非切态）。 */
     val followPaused = kotlinx.coroutines.flow.MutableStateFlow(false)
 
-    /** 相机 toggle：FOLLOW 且被拖偏 = 回正；否则循环 跟随→北向上→全览。 */
+    /** 全览被用户拖图/缩放偏离标准取景（OVERVIEW 态再点 toggle = 重取景而非切态）。 */
+    val overviewPanned = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /**
+     * 相机 toggle（2026-12 用户定稿，三态统一「先回默认视角」）：当前态被用户
+     * 拖偏（拖图/缩放偏离该态标准视角）→ 第一次激活回到该态的标准视角、第二次
+     * 激活才切换——跟随 = 斜向车锚点跟随；北向上 = 正北车锚点；全览 = 重取剩余
+     * 路线取景。未拖偏 → 循环 跟随→北向上→全览。手机端 FAB 同语义
+     * （[com.amapilot.navigation.PhoneDrivingScreen] 相机按钮）。
+     */
     fun cycleCameraMode() {
-        if (cameraMode.value == CameraMode.FOLLOW && followPaused.value) {
-            android.util.Log.i("CarMapDisplay", "camera toggle -> recenter (panned)")
-            recenter()
+        if (cameraMode.value == CameraMode.OVERVIEW) {
+            if (overviewPanned.value) {
+                android.util.Log.i("CarMapDisplay", "camera toggle -> refit overview (panned)")
+                refitOverview()
+                return
+            }
+        } else if (followPaused.value) {
+            android.util.Log.i(
+                "CarMapDisplay",
+                "camera toggle -> recenter ${cameraMode.value} (panned)"
+            )
+            if (cameraMode.value == CameraMode.NORTH) enterNorthUp(relocate = true) else recenter()
             return
         }
         val next = when (cameraMode.value) {
@@ -401,7 +419,9 @@ object CarMapControl {
         when (next) {
             CameraMode.OVERVIEW -> showOverview()
             CameraMode.FOLLOW -> recenter()
-            CameraMode.NORTH -> if (overviewActive.value) recenter()
+            // 跟随中切北向上 = 仅切模式：位置/zoom 不动，ticker 下一拍 250ms 平滑
+            // 转正北（箭头随地图同步渐转）；从全览切入才需要跳回车位（relocate）
+            CameraMode.NORTH -> enterNorthUp(relocate = cameraMode.value == CameraMode.OVERVIEW)
         }
         cameraMode.value = next
     }
@@ -590,7 +610,8 @@ object CarMapControl {
                     }
                 }
             }
-            // 全览态：胶囊命中 或 地图空点 = 返回导航视角
+            // 拖偏态：胶囊命中 = 返回导航视角；地图空点 = 回当前态标准视角
+            //（全览空点保持退出全览；跟随/北向上空点 = 各自回正，不切换模式）
             if (followPaused.value) {
                 val pillX = g.overviewPillX(m)
                 val pillTop = g.overviewPillTop(m)
@@ -601,8 +622,20 @@ object CarMapControl {
                     recenter()
                     return
                 }
-                Log.i(TAG, "overview blank tap -> back to navi view")
-                recenter()
+                when (cameraMode.value) {
+                    CameraMode.OVERVIEW -> {
+                        Log.i(TAG, "overview blank tap -> back to navi view")
+                        recenter()
+                    }
+                    CameraMode.NORTH -> {
+                        Log.i(TAG, "blank tap -> recenter north-up")
+                        enterNorthUp(relocate = true)
+                    }
+                    else -> {
+                        Log.i(TAG, "blank tap -> recenter")
+                        recenter()
+                    }
+                }
                 return
             }
         }
@@ -620,7 +653,31 @@ object CarMapControl {
         presentation?.showOverview()
         overviewActive.value = true
         followPaused.value = true
+        overviewPanned.value = false
         cameraMode.value = CameraMode.OVERVIEW
+    }
+
+    /** 北向上视角：恢复跟随并按正北 2D 车锚点落位（切态与 NORTH 拖偏回正共用；
+     *  与 [recenter] 同构但保持北向上模式，不落回斜向跟随）。
+     *  [relocate]=true 直接落位（拖偏回正/闲置回正/空点回正/从全览切入——相机
+     *  不在车位需要跳回）；false 仅切模式（跟随中切态：位置/zoom 不动，由
+     *  ticker 下一拍 250ms 平滑转正北，箭头随地图同步渐转）。 */
+    fun enterNorthUp(relocate: Boolean) {
+        Log.i(TAG, "CarMapControl.enterNorthUp relocate=$relocate presentation=${presentation != null}")
+        if (routeSelect.value != null) exitRouteSelect()
+        overviewActive.value = false
+        followPaused.value = false
+        overviewPanned.value = false
+        cameraMode.value = CameraMode.NORTH
+        if (relocate) presentation?.recenterToLast(northUp = true)
+    }
+
+    /** 全览态回标准取景：重新按剩余路线取景（OVERVIEW 拖偏后 toggle 回正；
+     *  模式保持全览，不退出）。 */
+    fun refitOverview() {
+        Log.i(TAG, "CarMapControl.refitOverview presentation=${presentation != null}")
+        overviewPanned.value = false
+        presentation?.showOverview()
     }
 
     /** 定位回正：恢复跟随并回到最近位置（ActionStrip 图标动作调用）。 */
@@ -629,6 +686,7 @@ object CarMapControl {
         if (routeSelect.value != null) exitRouteSelect()
         overviewActive.value = false
         followPaused.value = false
+        overviewPanned.value = false
         cameraMode.value = CameraMode.FOLLOW
         presentation?.recenterToLast()
     }
@@ -1073,7 +1131,12 @@ class CarMapPresentation(
         if (CarMapControl.routeSelect.value != null) return false
         if (now - userCamLastGestureMs < USER_CAM_IDLE_MS) return false
         Log.i(TAG, "user camera idle ${now - userCamLastGestureMs}ms -> auto recenter")
-        CarMapControl.recenter()
+        // 回当前态的标准视角（北向上拖偏闲置后仍是正北，不降级回斜向跟随）
+        if (CarMapControl.cameraMode.value == CarMapControl.CameraMode.NORTH) {
+            CarMapControl.enterNorthUp(relocate = true)
+        } else {
+            CarMapControl.recenter()
+        }
         return true
     }
 
@@ -2115,6 +2178,10 @@ class CarMapPresentation(
         panTarget = target
         follow = false
         CarMapControl.followPaused.value = true
+        if (CarMapControl.cameraMode.value == CarMapControl.CameraMode.OVERVIEW) {
+            // 全览被拖图 = 偏离标准取景（toggle 优先重取景回正）
+            CarMapControl.overviewPanned.value = true
+        }
         userCamLastGestureMs = SystemClock.elapsedRealtime()
         panAccumPx += kotlin.math.abs(dx) + kotlin.math.abs(dy)
         map.moveCamera(CameraUpdateFactory.newLatLng(target))
@@ -2132,6 +2199,10 @@ class CarMapPresentation(
         manualZoomTarget = (base + step).coerceIn(map.minZoomLevel, map.maxZoomLevel)
         manualZoomUntilMs = now + USER_CAM_IDLE_MS
         if (userCamLastGestureMs != 0L) userCamLastGestureMs = now
+        // 全览缩放 = 偏离标准取景（无自动恢复机制，toggle 优先重取景回正）
+        if (CarMapControl.cameraMode.value == CarMapControl.CameraMode.OVERVIEW) {
+            CarMapControl.overviewPanned.value = true
+        }
         Log.i(TAG, "manual zoom: $base -> $manualZoomTarget follow=$follow")
 
         if (follow && (NaviSession.isActive || com.amapilot.navigation.CruiseSession.isActive) &&
@@ -2406,8 +2477,10 @@ class CarMapPresentation(
         Log.i(TAG, "overview fit fallback: plain newLatLngBounds")
     }
 
-    /** 回正到最近位置并恢复跟随（新 presentation 未收过定位时兜底取已知位置）。 */
-    fun recenterToLast() {
+    /** 回正到最近位置并恢复跟随（新 presentation 未收过定位时兜底取已知位置）。
+     *  [northUp]=true 按北向上 2D 落位（bearing/tilt 归零，箭头随真实航向）；
+     *  缺省斜向跟随（bearing=航向、tilt=机动曲线）。 */
+    fun recenterToLast(northUp: Boolean = false) {
         panTarget = null
         follow = true
         manualZoomUntilMs = 0L
@@ -2437,24 +2510,26 @@ class CarMapPresentation(
         val position = LatLng(lastLat, lastLng)
         val zoom = autoZoomFor(lastSpeedKmh, lastManeuverRemain,
             com.amapilot.navigation.AutoZoom.GEAR_DIVE[if (lastStopped) 0 else gearBox.gear])
-        val tilt = com.amapilot.navigation.AutoZoom.maneuverLiftTilt(lastSpeedKmh, lastManeuverRemain, carTilt())
-        val pose = CameraPosition(position, zoom, tilt, lastHeading)
+        val bearing = if (northUp) 0f else lastHeading
+        val tilt = if (northUp) 0f else
+            com.amapilot.navigation.AutoZoom.maneuverLiftTilt(lastSpeedKmh, lastManeuverRemain, carTilt())
+        val pose = CameraPosition(position, zoom, tilt, bearing)
         map.moveCamera(CameraUpdateFactory.newCameraPosition(pose))
         val ahead = cameraAheadMeters(map, map.cameraPosition, aheadPx(metrics).toFloat(), zoom) ?: 0.0
-        val rad = Math.toRadians(lastHeading.toDouble())
+        val rad = Math.toRadians(bearing.toDouble())
         val target = LatLng(
             lastLat + ahead * kotlin.math.cos(rad) / 111_320.0,
             lastLng + ahead * kotlin.math.sin(rad) / (111_320.0 * kotlin.math.cos(Math.toRadians(lastLat)))
         )
-        map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition(target, zoom, tilt, lastHeading)))
-        updateArrow(map, lastLat, lastLng, lastHeading, lastHeading, snap = true)
+        map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition(target, zoom, tilt, bearing)))
+        updateArrow(map, lastLat, lastLng, lastHeading, bearing, snap = true)
         issuedZoom = zoom
-        issuedBearing = lastHeading
+        issuedBearing = bearing
         issuedTilt = tilt
-        issuedNorthUp = false
+        issuedNorthUp = northUp
         issuedTgtLat = target.latitude
         issuedTgtLng = target.longitude
-        Log.i(TAG, "recenter anchored: zoom=$zoom tilt=$tilt ahead=${ahead.toInt()}m")
+        Log.i(TAG, "recenter anchored: zoom=$zoom tilt=$tilt bearing=$bearing ahead=${ahead.toInt()}m")
     }
 
     /** 跟随开关：关闭后锁定视角，重新开启时回正到最近位置。 */

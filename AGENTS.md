@@ -190,9 +190,19 @@ app/src/main/java/com/amapilot/
   曾 28/19/14 一瞥可读档实车偏大已废。验证法：DHU 截图 + 像素探针测字形高度
   （路名 23px ≈ title 22px）与卡缘对齐（vision subagent 或 zlib 手解 PNG）。
 - **右竖排（mapActionStrip）三态统一 = [zoom+][zoom−][相机三态 toggle]**（旋钮可焦）。
-  相机 toggle 纵列最下 = 跟随/北向上/全览循环，FOLLOW 拖偏态再点 = 回正（唯一"居中类"
-  控件）。**车速环 = 右下·竖排左侧**：`speedBadgeX` = 竖排左缘−8−56、同底锚，副窗口随
-  竖排左滑不重叠；`speedBadgeFits` 极窄守卫。
+  相机 toggle 纵列最下 = 跟随/北向上/全览循环；**拖偏态优先回默认视角（2026-12
+  定稿，三态统一，勿回退成只有 FOLLOW 回正）**：任何态被用户拖图/缩放偏离该态
+  标准视角（`followPaused`/`overviewPanned`）→ 第一次激活回该态标准视角（跟随 =
+  斜向车锚点、北向上 = 正北 2D `enterNorthUp`、全览 = 重取剩余路线 `refitOverview`），
+  第二次激活才切换模式；未拖偏直接循环。**切态平滑（2026-12 定稿）**：跟随中切
+  北向上只切模式不动相机（`enterNorthUp(relocate=false)`），ticker 下一拍 250ms
+  渐转正北、箭头随实际相机 bearing 同步渐转；拖偏回正/闲置回正/空点回正/从全览
+  切入 = 瞬跳落位（`relocate=true`，回中要快）。北向上拖偏闲置 30s 自动回正**仍是
+  正北**（`resumeFollowIfIdle` 走 `enterNorthUp`，勿降级回斜向）；导航态点地图空处
+  同语义（全览空点/胶囊 = 退出全览回跟随，保持不变）。手机 TBT 相机 FAB 同语义
+  （`PhoneDrivingScreen`，`recenter` 本身按 mode 落位、animate 平滑）。**车速环 = 右下·竖排左侧**：
+  `speedBadgeX` = 竖排左缘−8−56、同底锚，副窗口随竖排左滑不重叠；`speedBadgeFits`
+  极窄守卫。
 - **导航态顶栏 = 按功能独立钮**：[⑂ 选路][📍 途经点][⚑ 改目的地][⚙ 设置]（旋钮焦点环
   直达，宿主 4 动作硬上限）；静止自动隐藏；取消 = 宿主卡 ✕。透明图标隐形槽已证伪
   （宿主焦点系统跳过透明动作）；自绘像素进宿主焦点环 = 进程边界不可能。

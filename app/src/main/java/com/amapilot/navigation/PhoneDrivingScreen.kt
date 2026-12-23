@@ -206,7 +206,8 @@ fun PhoneDrivingScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 相机三态（与车机 toggle 同语义）：FOLLOW=3D 车头朝上 / NORTH=2D 正北 /
-        // OVERVIEW=全览；拖动 → followPaused，FOLLOW 态再点 = 回正
+        // OVERVIEW=全览；拖动 → followPaused，拖偏态再点 = 回当前态标准视角
+        //（跟随=斜向跟随、北向上=正北、全览=重取景），第二激活才切换模式
         var cameraMode by remember { androidx.compose.runtime.mutableStateOf(TbtCameraMode.FOLLOW) }
         var followPaused by remember { androidx.compose.runtime.mutableStateOf(false) }
         // 最近一次地图手势时刻：拖偏/缩放后闲置满 [USER_CAM_IDLE_MS] 自动恢复跟随
@@ -608,7 +609,16 @@ fun PhoneDrivingScreen(
                 contentDescription = "视角切换（跟随/北向上/全览）",
                 onClick = {
                     when {
-                        cameraMode == TbtCameraMode.FOLLOW && followPaused -> recenter()
+                        // 拖偏态：先回当前态标准视角（recenter 按 cameraMode 落位；
+                        // 全览重取景），再次激活才切换——与车机 cycleCameraMode 同语义
+                        followPaused -> {
+                            followPaused = false
+                            if (cameraMode == TbtCameraMode.OVERVIEW) {
+                                fitOverviewCamera()
+                            } else {
+                                recenter()
+                            }
+                        }
                         cameraMode == TbtCameraMode.FOLLOW -> {
                             cameraMode = TbtCameraMode.NORTH
                             recenter()
