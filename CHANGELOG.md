@@ -15,6 +15,8 @@
   settings. It reverses the navigation toolbar action order and adapts the
   app's turn card and speed indicator to the available map area. The Android
   Auto host still controls the placement of its native controls.
+- Instrument cluster maps can handle host scale callbacks independently of
+  the center display and resume automatic zoom after 30 seconds of inactivity.
 
 ### Fixed
 
@@ -38,6 +40,9 @@
 ### Still to check on a real car
 
 - Right-hand-drive and launcher-side map layouts on the 2792 × 776 head unit.
+- Whether the Android Auto host maps instrument cluster zoom keys to an app
+  scale callback. DHU 2.1 delivered the keys to the host but did not trigger
+  the callback.
 
 ## [0.30.5] - 2026-12-21
 

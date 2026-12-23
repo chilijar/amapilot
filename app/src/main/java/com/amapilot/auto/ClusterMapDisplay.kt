@@ -27,6 +27,7 @@ import com.amapilot.navigation.AutoZoom
 import com.amapilot.navigation.CruiseSession
 import com.amapilot.navigation.NaviSession
 import com.amapilot.navigation.RouteSmoothing
+import com.amapilot.navigation.USER_CAM_IDLE_MS
 import com.amapilot.navigation.cumulativeMeters
 import com.amapilot.navigation.arrowDescriptor
 import com.amapilot.navigation.pinDescriptor
@@ -36,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.math.log2
 
 private const val TAG = "ClusterMapDisplay"
 
@@ -86,7 +88,7 @@ internal fun clusterViewScale(surfaceW: Int, surfaceH: Int): Float {
  *
  * 与主屏的差别：
  * - Only draws map tiles + current route + car arrow (quality standard NF-9; turn/lane info goes through `updateTrip`
- *   metadata rendered by the OEM themselves), **no Compose overlay layer attached**, no input of any kind;
+ *   metadata rendered by the OEM themselves), **no Compose overlay layer attached**; host scale events apply to this map only;
  * - Visual density adaptive scaling [clusterViewScale] (width-anchored, see its KDoc)——small available regions shrink base map place names/POI to the
  *   main screen's look and feel; no traffic-color lines or route-selection layers;
  * - Rendering pause rules same as main screen (paused when phone is in foreground, to avoid multiple MapViews in the same process contending for the global rendering lock);
@@ -199,6 +201,14 @@ object ClusterMapDisplay {
         }
     }
 
+    /** Forward a host scale event on the main thread, while its Surface is still attached. */
+    fun zoomBy(factor: Float) {
+        val surface = pendingSurface ?: return
+        handler.post {
+            if (running && pendingSurface === surface) sharedPresentation?.zoomBy(factor)
+        }
+    }
+
     /** 进程级收尾。 */
     fun destroy() {
         pendingSurface = null
@@ -270,6 +280,21 @@ class ClusterMapPresentation(
 
     /** 速度档位状态机（dive 分级确认；仪表屏独立实例，与主屏各持状态）。 */
     private val gearBox = AutoZoom.GearBox()
+
+    private var manualZoomTarget = 0f
+    private var manualZoomUntilMs = 0L
+
+    /** Keep the follow anchor and change only this display's zoom. */
+    fun zoomBy(factor: Float) {
+        val map = aMap ?: return
+        if (!mapLoaded || !rendering || !factor.isFinite() || factor <= 0f || factor == 1f) return
+        val now = SystemClock.elapsedRealtime()
+        val base = if (now < manualZoomUntilMs) manualZoomTarget else map.cameraPosition.zoom
+        manualZoomTarget = (base + log2(factor)).coerceIn(map.minZoomLevel, map.maxZoomLevel)
+        manualZoomUntilMs = now + USER_CAM_IDLE_MS
+        map.moveCamera(CameraUpdateFactory.zoomTo(manualZoomTarget))
+        Log.i(TAG, "cluster manual zoom: $base -> $manualZoomTarget (scale=$factor)")
+    }
 
     /** 视觉密度缩放（见 [clusterViewScale]）：1/scale 布局 + pivot(0,0) 缩放。 */
     private var viewScale = 1f
@@ -483,13 +508,15 @@ class ClusterMapPresentation(
             Float.MAX_VALUE
         }
         // 速度档位推进（与主屏同源 GearBox；各屏独立实例，会话级状态）
-        val gear = gearBox.update(speedKmh, android.os.SystemClock.elapsedRealtime())
+        val now = SystemClock.elapsedRealtime()
+        val gear = gearBox.update(speedKmh, now)
         // 目标整体回退一级半：正上 2D 一瞥要更宽的上下文
         val target = (if (navi || cruise)
             AutoZoom.target(speedKmh, maneuverRemain, AutoZoom.GEAR_DIVE[gear])
         else IDLE_ZOOM) -
             CLUSTER_ZOOM_BACK
-        val zoom = AutoZoom.approach(map.cameraPosition.zoom, target)
+        val zoom = if (now < manualZoomUntilMs) manualZoomTarget
+            else AutoZoom.approach(map.cameraPosition.zoom, target)
         diag(navi, cruise, map, fix, loc != null)
         map.moveCamera(
             CameraUpdateFactory.newCameraPosition(

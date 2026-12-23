@@ -16,7 +16,7 @@ private const val TAG = "ClusterDisplay"
 /**
  * 仪表板显示屏会话（Cluster Display API，Car App API 6+；`NavigationCarAppService` 按
  * `SessionInfo.DISPLAY_TYPE_CLUSTER` 分流）。宿主为仪表板屏单独 bind + 单独派发 Surface，
- * 本会话只投一块裸 [NavigationTemplate]（仪表板屏仅支持该模板、无输入），地图由
+ * 本会话只投一块裸 [NavigationTemplate]（仪表板屏仅支持该模板），地图由
  * [ClusterMapDisplay] 自绘。
  *
  * **本会话是纯渲染会话，不得触碰导航所有权**：不调用 `navigationStarted/Ended`、不注册
@@ -44,7 +44,7 @@ class ClusterNavigationSession : Session() {
 /**
  * 仪表板屏：裸 NavigationTemplate（地图 Surface = [ClusterMapDisplay]）。
  * 模板契约：NavigationTemplate 强制非空 ActionStrip（空/省略 → 模板失败 → 不派发
- * Surface），仪表板屏无输入 → 挂标准的非交互 [Action.APP_ICON] 占位。不挂
+ * Surface），不添加屏上交互控件 → 挂标准的非交互 [Action.APP_ICON] 占位。不挂
  * RoutingInfo/行程卡（质量规范 NF-9：仪表板屏仅地图瓦片 + 路线；转向信息由车厂经
  * updateTrip 元数据自行渲染）。
  *
@@ -71,6 +71,11 @@ class ClusterNavigationScreen(carContext: CarContext) : Screen(carContext) {
                 carContext.applicationContext, surface,
                 surfaceContainer.width, surfaceContainer.height, surfaceContainer.dpi
             )
+        }
+
+        /** Only scale events addressed to this display change its camera. */
+        override fun onScale(focusX: Float, focusY: Float, scaleFactor: Float) {
+            if (surfaceReceived) ClusterMapDisplay.zoomBy(scaleFactor)
         }
 
         override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
