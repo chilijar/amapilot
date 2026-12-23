@@ -354,6 +354,48 @@ class CarUiGeometryTest {
         assertEquals(88, g.turnCardX(m) - g.turnCardX(withoutRail))
     }
 
+    @Test
+    fun launcherRightPaneKeepsTheWholeTurnCardInsideTheMap() {
+        val m = CarScreenMetrics.of(1816, 504, 1216, 24, 1804, 413)
+
+        assertFalse(m.hostCardColumn)
+        assertEquals(1204, m.leftSoft)
+        assertEquals(1212, g.turnCardX(m))
+        assertEquals(g.NAV_CARD_WIDTH, g.turnCardWidth(m))
+        assertTrue(g.turnCardX(m) + g.turnCardWidth(m) <= 1804)
+
+        val larger = CarScreenMetrics.of(2792, 776, 1870, 37, 2774, 636)
+        assertFalse(larger.hostCardColumn)
+        assertTrue(g.turnCardX(larger) + g.turnCardWidth(larger) <= 2774)
+    }
+
+    @Test
+    fun rightHandDriveLauncherMirrorsOverlaysInsideLeftMapPane() {
+        val m = CarScreenMetrics.of(1816, 504, 12, 24, 600, 413, rightHandDrive = true)
+        val turnRight = g.turnCardX(m) + g.turnCardWidth(m)
+
+        assertFalse(m.hostCardColumn)
+        assertEquals(m.right - g.EDGE_MARGIN, turnRight)
+        assertTrue(turnRight <= 600)
+        assertTrue(g.speedBadgeX(m) < g.turnCardX(m))
+        assertTrue(g.speedBadgeFits(m))
+        assertTrue(g.mapCenterX(m, g.turnCardWidth(m) + g.EDGE_MARGIN) < g.turnCardX(m))
+        assertTrue(m.scaledBy(0.75f).rightHandDrive)
+    }
+
+    @Test
+    fun rightHandDriveMediaSplitAlignsDirectionCardWithHostTripCard() {
+        val m = CarScreenMetrics.of(
+            1816, 504, 1048, 24, 1792, 492, leadingRailInset = 636, rightHandDrive = true,
+        )
+
+        assertTrue(m.hostCardColumn)
+        assertEquals(636, g.turnCardX(m))
+        assertEquals(1036, g.turnCardX(m) + g.turnCardWidth(m))
+        assertTrue(g.speedBadgeX(m) > 1036)
+        assertTrue(g.speedBadgeFits(m))
+    }
+
     // ── 3. 多窗口：矮窗（卡高三档退化） ──
 
     @Test

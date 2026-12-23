@@ -9,7 +9,18 @@
 
 ## [0.30.6] - 2026-12-23
 
+### Added
+
+- A persistent right-hand-drive layout setting in the phone and Android Auto
+  settings. It reverses the navigation toolbar action order and adapts the
+  app's turn card and speed indicator to the available map area. The Android
+  Auto host still controls the placement of its native controls.
+
 ### Fixed
+
+- The Android Auto turn card stays visible when the app launcher moves the
+  map into a narrow side pane. In the right-hand-drive media split, the turn
+  card follows both edges of the host trip card when its bounds are available.
 
 - Cruise mode on the phone and Android Auto cycles between follow and
   north-up. Route overview is available only during navigation.
@@ -23,6 +34,10 @@
   manually adjusted overview when the visible map area changes.
 - My Places is pinned above recent destinations on the Android Auto
   search home screen.
+
+### Still to check on a real car
+
+- Right-hand-drive and launcher-side map layouts on the 2792 × 776 head unit.
 
 ## [0.30.5] - 2026-12-21
 

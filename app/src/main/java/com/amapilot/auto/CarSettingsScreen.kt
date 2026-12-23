@@ -9,12 +9,13 @@ import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
+import androidx.car.app.model.Toggle
 import androidx.car.app.navigation.model.MapWithContentTemplate
 import com.amapilot.settings.Prefs
 
 /**
  * 车机设置**半屏面板**（MapWithContentTemplate + 内容 ListTemplate，地图保持可见）。
- * 项：路线配置四 Toggle（见 [Prefs.routeStrategyInt]）/ 音频播报三档 + 内容开关；
+ * 项：路线配置、音频播报和右舵布局；
  * 入口行 push 子屏，选中即存即关，无 Apply 行。
  */
 class CarSettingsScreen(carContext: CarContext) : Screen(carContext) {
@@ -52,6 +53,18 @@ class CarSettingsScreen(carContext: CarContext) : Screen(carContext) {
                                     .setOnClickListener {
                                         screenManager.push(CarAudioPrefsScreen(carContext))
                                     }
+                                    .build()
+                            )
+                            .addItem(
+                                Row.Builder()
+                                    .setTitle("右舵布局")
+                                    .setToggle(
+                                        Toggle.Builder { enabled ->
+                                            Prefs.setCarRightHandDrive(carContext, enabled)
+                                            CarMapControl.setRightHandDrive(enabled)
+                                            invalidate()
+                                        }.setChecked(Prefs.isCarRightHandDrive(carContext)).build()
+                                    )
                                     .build()
                             )
                             .build()

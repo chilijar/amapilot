@@ -229,6 +229,23 @@ fun SettingsScreen(
                     )
                 }
             }
+            SettingCard(title = "Android Auto") {
+                var rightHandDrive by remember { mutableStateOf(Prefs.isCarRightHandDrive(context)) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("右舵布局", modifier = Modifier.weight(1f), fontSize = 15.sp)
+                    Switch(
+                        checked = rightHandDrive,
+                        onCheckedChange = {
+                            rightHandDrive = it
+                            Prefs.setCarRightHandDrive(context, it)
+                            com.amapilot.auto.CarMapControl.setRightHandDrive(it)
+                        }
+                    )
+                }
+            }
             SettingCard(title = "高德 Key") {
                 var showKeyDialog by remember { mutableStateOf(false) }
                 var customKey by remember { mutableStateOf(Prefs.amapApiKey(context)) }
@@ -480,11 +497,23 @@ object Prefs {
     private const val KEY_DAY_NIGHT = "day_night_mode"
     private const val KEY_STRATEGY = "default_strategy"
     private const val KEY_AUTO_CRUISE = "auto_cruise_enabled"
+    private const val KEY_CAR_RIGHT_HAND_DRIVE = "car_right_hand_drive"
 
     val DAY_NIGHT_OPTIONS = listOf(DAY_NIGHT_AUTO, DAY_NIGHT_DAY, DAY_NIGHT_NIGHT) // 循环顺序
     const val DAY_NIGHT_AUTO = "自动"
     const val DAY_NIGHT_DAY = "白天"
     const val DAY_NIGHT_NIGHT = "夜间"
+
+    /** Whether to mirror Amapilot's own Android Auto overlays. */
+    fun isCarRightHandDrive(context: Context): Boolean =
+        context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_CAR_RIGHT_HAND_DRIVE, false)
+
+    /** Persists the Android Auto layout independently of the phone UI. */
+    fun setCarRightHandDrive(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_CAR_RIGHT_HAND_DRIVE, enabled).apply()
+    }
 
     fun isVoiceEnabled(context: Context): Boolean =
         context.getSharedPreferences(NAME, Context.MODE_PRIVATE)

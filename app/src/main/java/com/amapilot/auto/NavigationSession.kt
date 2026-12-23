@@ -5,6 +5,7 @@ import androidx.car.app.Screen
 import androidx.car.app.Session
 import com.amapilot.navigation.CruiseSession
 import com.amapilot.navigation.NaviSession
+import com.amapilot.settings.Prefs
 
 /**
  * 车机会话：提供首屏，负责手机端与车机端的状态同步。无导航且无巡航时自动
@@ -29,6 +30,7 @@ class NavigationSession : Session() {
         android.util.Log.i("CarAppService", "session onCreateScreen (await ON_START)")
         // 车辆昼夜初值（DHU 可用 day/night 命令模拟）
         CarMapControl.carDarkMode.value = carContext.isDarkMode
+        CarMapControl.setRightHandDrive(Prefs.isCarRightHandDrive(carContext))
         android.util.Log.i(
             "CarAppService",
             "session car dark mode initial = ${CarMapControl.carDarkMode.value}"

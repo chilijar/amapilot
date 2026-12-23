@@ -161,6 +161,17 @@ object CarMapControl {
     // The host reports a single left edge for the rail and trip card together.
     // Remember the rail-only edge from the same split layout before guidance starts.
     private var leadingRailArea: RouteSelectViewport? = null
+    private var leftMediaArea: RouteSelectViewport? = null
+
+    /** Apply the saved overlay layout to the current viewport. */
+    fun setRightHandDrive(enabled: Boolean) {
+        val current = metrics.value
+        if (current.rightHandDrive == enabled) return
+        metrics.value = current.copy(rightHandDrive = enabled)
+        val area = hostVisibleArea.value
+        if (area != null) setVisibleArea(area.left, area.top, area.right, area.bottom)
+        presentation?.onViewportChanged()
+    }
 
     /** 宿主表面尺寸变化（`onSurfaceAvailable` 重派或 VD resize 后）；可见区未给过时按整屏处理。
      *
@@ -170,10 +181,14 @@ object CarMapControl {
         val cur = metrics.value
         if (cur.width == width && cur.height == height) return false
         leadingRailArea = null
+        leftMediaArea = null
         // 保留宿主上次给的可见区内缩（按新尺寸重新夹取），别一 resize 就丢掉副窗口让位
         metrics.value = hostVisibleArea.value?.let { r ->
-            CarScreenMetrics.of(width, height, r.left, r.top, r.right, r.bottom, railZone)
-        } ?: CarScreenMetrics(width, height, railZone = railZone)
+            CarScreenMetrics.of(
+                width, height, r.left, r.top, r.right, r.bottom, railZone,
+                rightHandDrive = cur.rightHandDrive,
+            )
+        } ?: CarScreenMetrics(width, height, railZone = railZone, rightHandDrive = cur.rightHandDrive)
         Log.i(TAG, "car surface ${cur.width}x${cur.height} -> ${width}x${height}")
         return true
     }
@@ -194,20 +209,30 @@ object CarMapControl {
         val leftInset = left - CarScreenMetrics.HOST_BASELINE_INSET
         val rightInset = cur.width - right - CarScreenMetrics.HOST_BASELINE_INSET
         val splitLayout = rightInset >= CarScreenMetrics.RIGHT_INSET_APPLY_MIN
-        if (!NaviSession.isActive && routeSelect.value == null && splitLayout &&
+        val browsing = !NaviSession.isActive && routeSelect.value == null
+        if (browsing && splitLayout &&
             leftInset in CarUiGeometry.SELF_RAIL_ZONE_DEFAULT..CarScreenMetrics.HOST_CARD_LEFT_MIN
         ) {
             leadingRailArea = r
         }
-        val leadingInset = leadingRailArea?.takeIf { splitLayout && it.right == right }
-            ?.let { it.left - CarScreenMetrics.HOST_BASELINE_INSET } ?: 0
+        // In the mirrored media split, the map starts partway across the surface.
+        // Keep that edge through guidance and dock show/hide; it is the trip-card baseline.
+        val leftMediaSplit = cur.width > cur.height &&
+            left >= cur.width / 4 && right > cur.width - (right - left) / 2 &&
+            bottom > cur.height - cur.height / 8
+        if (browsing && leftMediaSplit && left < cur.width / 2) leftMediaArea = r
+        val leadingArea = if (cur.rightHandDrive && leftMediaSplit) leftMediaArea
+            else leadingRailArea?.takeIf { splitLayout && it.right == right }
+        val leadingInset = leadingArea?.let { it.left - CarScreenMetrics.HOST_BASELINE_INSET } ?: 0
         // rail 宽度自学习：右内缩（宿主原始值）落在 rail 区间则采纳较大者
         val prevZone = railZone
         railZone = CarUiGeometry.learnedRailZone(railZone, cur.width - right)
         if (railZone != prevZone) {
             Log.i(TAG, "rail zone learned: $prevZone -> $railZone (right inset ${cur.width - right})")
         }
-        val next = CarScreenMetrics.of(cur.width, cur.height, left, top, right, bottom, railZone, leadingInset)
+        val next = CarScreenMetrics.of(
+            cur.width, cur.height, left, top, right, bottom, railZone, leadingInset, cur.rightHandDrive,
+        )
         if (!areaChanged && next == cur) return
         Log.i(
             TAG, "host visible area $r -> insets L${next.insetLeft} T${next.insetTop} " +

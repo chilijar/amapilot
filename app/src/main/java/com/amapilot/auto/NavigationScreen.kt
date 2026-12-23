@@ -111,6 +111,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
         private var lastCruise = CruiseSession.isActive
         private var lastOverview = false
         private var lastCamMode = CarMapControl.cameraMode.value
+        private var lastRightHandDrive = CarMapControl.metrics.value.rightHandDrive
 
         // 外推锚点（dead reckoning）：fix 间按速度×航向前推，相机每 250ms 跟随外推位
         private var anchorLat = 0.0
@@ -145,8 +146,9 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
             val cruise = CruiseSession.isActive
             val overview = CarMapControl.overviewActive.value
             val camMode = CarMapControl.cameraMode.value
+            val rightHandDrive = CarMapControl.metrics.value.rightHandDrive
             if (navi != lastNavi || cruise != lastCruise ||
-                overview != lastOverview || camMode != lastCamMode
+                overview != lastOverview || camMode != lastCamMode || rightHandDrive != lastRightHandDrive
             ) {
                 val prevNavi = lastNavi
                 if (navi != lastNavi || cruise != lastCruise) {
@@ -161,6 +163,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                 lastCruise = cruise
                 lastOverview = overview
                 lastCamMode = camMode
+                lastRightHandDrive = rightHandDrive
                 invalidate()
                 // 导航所有权同步：started 后宿主 ✕ 才过库闸门；停止须 ended（幂等）
                 if (navi != prevNavi) {
@@ -533,27 +536,30 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
     private fun topStrip(): ActionStrip {
         val b = ActionStrip.Builder()
         if (com.amapilot.navigation.NaviSession.isActive) {
-            // 最左 = 选路
-            b.addAction(stripIconAction(R.drawable.ic_car_routes) {
-                CarMapControl.flashAction("alternates")
-                CarMapControl.onAlternates?.invoke()
-            })
-            b.addAction(stripIconAction(R.drawable.ic_car_waypoint) {
-                CarMapControl.waypointMode.value = true
-                CarMapControl.flashAction("waypoint")
-                CarMapControl.onSearch?.invoke()
-            })
-            b.addAction(stripIconAction(R.drawable.ic_car_flag) {
-                CarMapControl.waypointMode.value = false
-                CarMapControl.flashAction("search")
-                CarMapControl.onSearch?.invoke()
-            })
-            b.addAction(stripIconAction(R.drawable.ic_car_settings) {
-                android.util.Log.i("CarMapDisplay", "settings pressed -> push CarSettingsScreen")
-                if (screenManager.top !is CarSettingsScreen) {
-                    screenManager.push(CarSettingsScreen(carContext))
-                }
-            })
+            val actions = listOf(
+                stripIconAction(R.drawable.ic_car_routes) {
+                    CarMapControl.flashAction("alternates")
+                    CarMapControl.onAlternates?.invoke()
+                },
+                stripIconAction(R.drawable.ic_car_waypoint) {
+                    CarMapControl.waypointMode.value = true
+                    CarMapControl.flashAction("waypoint")
+                    CarMapControl.onSearch?.invoke()
+                },
+                stripIconAction(R.drawable.ic_car_flag) {
+                    CarMapControl.waypointMode.value = false
+                    CarMapControl.flashAction("search")
+                    CarMapControl.onSearch?.invoke()
+                },
+                stripIconAction(R.drawable.ic_car_settings) {
+                    android.util.Log.i("CarMapDisplay", "settings pressed -> push CarSettingsScreen")
+                    if (screenManager.top !is CarSettingsScreen) {
+                        screenManager.push(CarSettingsScreen(carContext))
+                    }
+                },
+            )
+            val ordered = if (CarMapControl.metrics.value.rightHandDrive) actions.asReversed() else actions
+            ordered.forEach(b::addAction)
             return b.build()
         }
         // 空闲/巡航顶栏 = 搜索钮（空 strip 抛 IllegalStateException = 宿主错误屏）

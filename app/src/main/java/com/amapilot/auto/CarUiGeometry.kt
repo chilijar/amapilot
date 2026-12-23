@@ -36,6 +36,10 @@ data class CarScreenMetrics(
     /** 右竖排避让宽度（chip + 边距，px）；默认 [CarUiGeometry.SELF_RAIL_ZONE_DEFAULT]，
      *  换车由 [CarUiGeometry.learnedRailZone] 自学习（只增不减）。 */
     val railZone: Int = CarUiGeometry.SELF_RAIL_ZONE_DEFAULT,
+    /** Whether app-owned overlays should favor the right-hand driving position. */
+    val rightHandDrive: Boolean = false,
+    /** The learned edge already includes the host card's leading margin in the media split. */
+    val leftMediaTripCard: Boolean = false,
 ) {
     /** 内容区左缘（可见区，且保证至少留 [MIN_WIDTH] 给 UI）。 */
     val left: Int
@@ -76,6 +80,8 @@ data class CarScreenMetrics(
         // 模式标志不缩放：px 空间的判定原样传递（密度无关语义）
         hostCardColumn = hostCardColumn,
         railZone = (railZone * factor).toInt(),
+        rightHandDrive = rightHandDrive,
+        leftMediaTripCard = leftMediaTripCard,
     )
 
     /** 地图取景中心（`AMap.setPointToCenter`）：可见区中心而非表面中心（副窗口
@@ -124,22 +130,35 @@ data class CarScreenMetrics(
             visibleBottom: Int,
             railZone: Int = CarUiGeometry.SELF_RAIL_ZONE_DEFAULT,
             leadingRailInset: Int = 0,
+            rightHandDrive: Boolean = false,
         ): CarScreenMetrics {
             val rawLeft = (visibleLeft - HOST_BASELINE_INSET).coerceAtLeast(0)
+            val rawRight = (width - visibleRight - HOST_BASELINE_INSET).coerceAtLeast(0)
+            val visibleWidth = visibleRight - visibleLeft
+            val rightMapPane = width > height && visibleLeft >= width / 2 &&
+                width - visibleRight < visibleWidth / 2
+            val leftMapPane = width > height && visibleRight <= width / 2 &&
+                visibleLeft < visibleWidth / 2
+            // In a right-hand-drive media split, the host can still put its trip
+            // card on the map's left edge. Measure the extra inset from that edge.
+            val hostCardColumn = rawLeft - leadingRailInset > HOST_CARD_LEFT_MIN &&
+                (!rightMapPane || leadingRailInset > 0)
             return CarScreenMetrics(
                 width = width,
                 height = height,
                 // 左右：只吃超出宿主标称 padding 的部分（实体黑边 / 副窗口面板）
                 insetLeft = rawLeft,
                 // 行程卡列整体不计，但保留已经观测到的左侧地图按钮占位。
-                insetLeftSoft = if (rawLeft > HOST_CARD_LEFT_MIN) leadingRailInset else rawLeft,
+                insetLeftSoft = if (hostCardColumn) leadingRailInset else rawLeft,
                 // 卡列模式在 px 空间一次定死（dp 归一后阈值比较会串单位）
-                hostCardColumn = rawLeft > HOST_CARD_LEFT_MIN,
+                hostCardColumn = hostCardColumn,
                 // 右：只认真侧面板；右竖排 rail 的 76px 随 chrome hide/show 振荡，
                 // 计入会让取景中心周期横摆 = 可见抖动
-                insetRight = (((width - visibleRight) - HOST_BASELINE_INSET)
-                    .coerceAtLeast(0))
-                    .let { if (it >= RIGHT_INSET_APPLY_MIN) it else 0 },
+                insetRight = when {
+                    rightHandDrive && leftMapPane -> width - visibleRight
+                    rawRight >= RIGHT_INSET_APPLY_MIN -> rawRight
+                    else -> 0
+                },
                 // 顶：小内缩=实体 chrome 要让开；大内缩=透明图标条，忽略（见上）
                 insetTop = if (visibleTop in 0..TOP_INSET_APPLY_MAX) {
                     (visibleTop - HOST_BASELINE_INSET).coerceAtLeast(0)
@@ -149,6 +168,8 @@ data class CarScreenMetrics(
                 insetBottom = (height - visibleBottom).coerceAtLeast(0)
                     .let { if (it > BOTTOM_INSET_APPLY_MIN) it else 0 },
                 railZone = railZone,
+                rightHandDrive = rightHandDrive,
+                leftMediaTripCard = hostCardColumn && rightMapPane && rightHandDrive,
             )
         }
     }
@@ -235,8 +256,11 @@ object CarUiGeometry {
      */
     fun mapCenterX(m: CarScreenMetrics, overlayColumnWidth: Int): Int {
         val plain = (m.left + m.right) / 2
-        val minX = m.left + overlayColumnWidth + MAP_CENTER_CLEARANCE
-        val maxX = selfRailX(m) - MAP_CENTER_CLEARANCE
+        val rightCard = m.rightHandDrive && !m.hostCardColumn
+        val leftOverlay = if (m.rightHandDrive) m.railZone else overlayColumnWidth
+        val minX = m.left + leftOverlay + MAP_CENTER_CLEARANCE
+        val rightOverlay = if (rightCard) maxOf(m.railZone, overlayColumnWidth) else m.railZone
+        val maxX = (m.right - rightOverlay).coerceAtLeast(m.left) - MAP_CENTER_CLEARANCE
         if (minX >= maxX) return plain.coerceIn(m.left, m.right)
         return when {
             plain < minX -> minX + (maxX - minX) / 3
@@ -276,11 +300,16 @@ object CarUiGeometry {
     fun searchPillX(m: CarScreenMetrics): Int = m.left + SEARCH_PILL_X
     fun searchPillY(m: CarScreenMetrics): Int = m.top + SEARCH_PILL_Y
 
-    fun navCardX(m: CarScreenMetrics): Int = m.left + EDGE_MARGIN
+    fun navCardX(m: CarScreenMetrics): Int =
+        if (m.rightHandDrive) m.right - EDGE_MARGIN - navCardWidth(m) else m.left + EDGE_MARGIN
 
     /** 宿主行程卡使用其可见区基线边距；自绘卡沿用自身边距。 */
-    fun turnCardX(m: CarScreenMetrics): Int = m.leftSoft +
-        if (m.hostCardColumn) CarScreenMetrics.HOST_BASELINE_INSET else EDGE_MARGIN
+    fun turnCardX(m: CarScreenMetrics): Int = when {
+        m.leftMediaTripCard -> m.leftSoft
+        m.hostCardColumn -> m.leftSoft + CarScreenMetrics.HOST_BASELINE_INSET
+        m.rightHandDrive -> navCardX(m)
+        else -> m.leftSoft + EDGE_MARGIN
+    }
 
     /** 转向卡宽：宿主复合卡模式 = 与宿主卡等宽（随其上报跟宽）；否则同 [navCardWidth]。 */
     fun turnCardWidth(m: CarScreenMetrics): Int =
@@ -379,9 +408,10 @@ object CarUiGeometry {
     /** 车速环与右竖排的水平间距（也是与左列卡片的最低留隙，见 [speedBadgeFits]）。 */
     const val SPEED_BADGE_RAIL_GAP = 8
 
-    /** 车速环左缘 = 竖排左缘 − 间距 − 尺寸（同源锚点，随竖排滑动）。 */
+    /** Keep the speed ring inside the map, on the opposite side of the app-owned card. */
     fun speedBadgeX(m: CarScreenMetrics): Int =
-        (selfRailX(m) - SPEED_BADGE_RAIL_GAP - SPEED_BADGE_SIZE).coerceAtLeast(m.left)
+        if (m.rightHandDrive) m.left + m.railZone - SELF_RAIL_BTN + SPEED_BADGE_RAIL_GAP
+        else (selfRailX(m) - SPEED_BADGE_RAIL_GAP - SPEED_BADGE_SIZE).coerceAtLeast(m.left)
 
     /** 常态靠底钮对齐；右下角标识与车速环相交时，只把车速环上移。 */
     fun speedBadgeY(m: CarScreenMetrics, logoWidth: Int = 0, logoHeight: Int = 0): Int {
@@ -389,15 +419,24 @@ object CarUiGeometry {
         val logoLeft = m.width - logoWidth - LOGO_EDGE_MARGIN
         val logoTop = m.height - logoHeight - LOGO_EDGE_MARGIN
         val overlapsLogo = logoWidth > 0 && logoHeight > 0 &&
-            speedBadgeX(m) + SPEED_BADGE_SIZE + SPEED_BADGE_RAIL_GAP > logoLeft
+            speedBadgeX(m) + SPEED_BADGE_SIZE + SPEED_BADGE_RAIL_GAP > logoLeft &&
+            speedBadgeX(m) < m.width - LOGO_EDGE_MARGIN
         val bottom = if (overlapsLogo) minOf(baseline, logoTop - SPEED_BADGE_RAIL_GAP) else baseline
         return bottom - SPEED_BADGE_SIZE
     }
 
     /** 极窄/矮窗中放不下时隐藏车速环。 */
-    fun speedBadgeFits(m: CarScreenMetrics, logoWidth: Int = 0, logoHeight: Int = 0): Boolean =
-        speedBadgeX(m) - (turnCardX(m) + turnCardWidth(m)) >= SPEED_BADGE_RAIL_GAP &&
+    fun speedBadgeFits(m: CarScreenMetrics, logoWidth: Int = 0, logoHeight: Int = 0): Boolean {
+        val speedX = speedBadgeX(m)
+        val turnX = turnCardX(m)
+        val gap = if (m.rightHandDrive && !m.hostCardColumn) {
+            turnX - (speedX + SPEED_BADGE_SIZE)
+        } else {
+            speedX - (turnX + turnCardWidth(m))
+        }
+        return gap >= SPEED_BADGE_RAIL_GAP && speedX + SPEED_BADGE_SIZE <= m.right &&
             speedBadgeY(m, logoWidth, logoHeight) >= m.top
+    }
 
     // ── 底部居中：全览胶囊 ──
 
