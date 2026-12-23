@@ -7,6 +7,23 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.30.6] - 2026-12-23
+
+### Fixed
+
+- Cruise mode on the phone and Android Auto cycles between follow and
+  north-up. Route overview is available only during navigation.
+- The instrument cluster map now shows traveled route segments in gray
+  and the remaining route in blue.
+
+### Changed
+
+- The camera button restores the current view after manual panning or
+  zooming before advancing to the next view. Android Auto preserves a
+  manually adjusted overview when the visible map area changes.
+- My Places is pinned above recent destinations on the Android Auto
+  search home screen.
+
 ## [0.30.5] - 2026-12-21
 
 ### Fixed

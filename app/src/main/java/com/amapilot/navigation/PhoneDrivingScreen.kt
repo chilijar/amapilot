@@ -624,8 +624,13 @@ fun PhoneDrivingScreen(
                             recenter()
                         }
                         cameraMode == TbtCameraMode.NORTH -> {
-                            cameraMode = TbtCameraMode.OVERVIEW
-                            fitOverviewCamera()
+                            if (showingNavigationNow && NaviSession.routePoints.value.orEmpty().size >= 2) {
+                                cameraMode = TbtCameraMode.OVERVIEW
+                                fitOverviewCamera()
+                            } else {
+                                cameraMode = TbtCameraMode.FOLLOW
+                                recenter()
+                            }
                         }
                         else -> {
                             cameraMode = TbtCameraMode.FOLLOW

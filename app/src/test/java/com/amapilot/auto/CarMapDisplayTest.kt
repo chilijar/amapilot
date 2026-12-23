@@ -1,5 +1,6 @@
 package com.amapilot.auto
 
+import com.amap.api.maps.model.LatLng
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -11,6 +12,20 @@ import org.junit.Test
  * 且不恢复。速度帽拒绝单 tick 超物理上限的骤降。
  */
 class CarMapDisplayTest {
+
+    @Test
+    fun `passed route ends at the projected boundary without graying the start`() {
+        val start = LatLng(31.0, 121.0)
+        val corner = LatLng(31.001, 121.0)
+        val end = LatLng(31.001, 121.001)
+        val route = listOf(start, corner, end)
+        val remaining = doubleArrayOf(200.0, 100.0, 0.0)
+
+        assertEquals(emptyList<LatLng>(), passedRoutePoints(route, remaining, 200.0))
+        assertEquals(listOf(start, corner), passedRoutePoints(route, remaining, 100.0))
+        assertEquals(listOf(start, corner, LatLng(31.001, 121.0005)), passedRoutePoints(route, remaining, 50.0))
+        assertEquals(route, passedRoutePoints(route, remaining, 0.0))
+    }
 
     @Test
     fun `unlatched ratchet adopts first remain`() {

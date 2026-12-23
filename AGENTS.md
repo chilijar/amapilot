@@ -190,7 +190,7 @@ app/src/main/java/com/amapilot/
   曾 28/19/14 一瞥可读档实车偏大已废。验证法：DHU 截图 + 像素探针测字形高度
   （路名 23px ≈ title 22px）与卡缘对齐（vision subagent 或 zlib 手解 PNG）。
 - **右竖排（mapActionStrip）三态统一 = [zoom+][zoom−][相机三态 toggle]**（旋钮可焦）。
-  相机 toggle 纵列最下 = 跟随/北向上/全览循环；**拖偏态优先回默认视角（2026-12
+  相机 toggle 纵列最下 = 导航中跟随/北向上/全览循环，巡航只循环跟随/北向上；**拖偏态优先回默认视角（2026-12
   定稿，三态统一，勿回退成只有 FOLLOW 回正）**：任何态被用户拖图/缩放偏离该态
   标准视角（`followPaused`/`overviewPanned`）→ 第一次激活回该态标准视角（跟随 =
   斜向车锚点、北向上 = 正北 2D `enterNorthUp`、全览 = 重取剩余路线 `refitOverview`），
@@ -899,7 +899,7 @@ system_server 被压死（`DeadSystemException`）；gearhead 被杀（X connect
   地图 + 路线主线 + 终点图钉 + 车箭头，2Hz 跟随（`AutoZoom` 同源再整体回退 1.5 级 =
   更宽上下文；**俯仰恒 0 正上 2D 跟随**——2026-12 定稿：箭头 billboard 无贴地透视
   诉求，小屏一瞥 2D 上下文最实用，沿革 55°→70° 拉齐→正上；取景中心
-  `setPointToCenter(0.5w, 0.62h)`），无路况/灰线/选路层/Compose 叠加层。
+  `setPointToCenter(0.5w, 0.62h)`），已走路线用灰线覆盖（与主屏同投影和棘轮），无路况/选路层/Compose 叠加层。
   **视觉密度自适应缩放 `clusterViewScale`**（2026-11）：宿主给 app 的可用区常是仪表板面板
   子区域（小到 400px），引擎底图字号只随 VD density 渲染 → 小画布上 POI 字占宽 ~9.5%
   （主屏 0.6 缩放后 ~3%）＝观感「字太大」。走主屏 MAP_VIEW_SCALE 同构补偿：1/scale 布局

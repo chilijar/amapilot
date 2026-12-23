@@ -26,6 +26,8 @@ import com.amapilot.map.carAwareGpsSource
 import com.amapilot.navigation.AutoZoom
 import com.amapilot.navigation.CruiseSession
 import com.amapilot.navigation.NaviSession
+import com.amapilot.navigation.RouteSmoothing
+import com.amapilot.navigation.cumulativeMeters
 import com.amapilot.navigation.arrowDescriptor
 import com.amapilot.navigation.pinDescriptor
 import com.amapilot.navigation.transparentDescriptor
@@ -86,7 +88,7 @@ internal fun clusterViewScale(surfaceW: Int, surfaceH: Int): Float {
  * - Only draws map tiles + current route + car arrow (quality standard NF-9; turn/lane info goes through `updateTrip`
  *   metadata rendered by the OEM themselves), **no Compose overlay layer attached**, no input of any kind;
  * - Visual density adaptive scaling [clusterViewScale] (width-anchored, see its KDoc)——small available regions shrink base map place names/POI to the
- *   main screen's look and feel; no traffic-color lines / traveled gray lines / route-selection layers;
+ *   main screen's look and feel; no traffic-color lines or route-selection layers;
  * - Rendering pause rules same as main screen (paused when phone is in foreground, to avoid multiple MapViews in the same process contending for the global rendering lock);
  * - Surface 热换走 VD.setSurface，Presentation/MapView 常驻；离屏绝不 onDestroy。
  */
@@ -248,6 +250,14 @@ class ClusterMapPresentation(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var routePolyline: Polyline? = null
+    private var passedPolyline: Polyline? = null
+    private var routePoints = emptyList<LatLng>()
+    private var routeLats = DoubleArray(0)
+    private var routeLngs = DoubleArray(0)
+    private var routeRemaining = DoubleArray(0)
+    private var lastBoundary = -1.0
+    private var lastProgressAt = 0L
+    private var drawnBoundary = -1.0
     private var destMarker: Marker? = null
     private var arrowMarker: Marker? = null
 
@@ -375,18 +385,30 @@ class ClusterMapPresentation(
         val a = aMap ?: return
         routePolyline?.remove()
         routePolyline = null
+        passedPolyline?.remove()
+        passedPolyline = null
+        lastBoundary = -1.0
+        drawnBoundary = -1.0
+        lastProgressAt = 0L
+        routePoints = emptyList()
         destMarker?.remove()
         destMarker = null
         if (!NaviSession.isActive) return
         val pts = NaviSession.routePoints.value.orEmpty()
-        if (pts.isEmpty()) return
+        if (pts.size < 2) return
+        routePoints = RouteSmoothing.smoothPoints(pts)
+        routeLats = DoubleArray(routePoints.size) { routePoints[it].latitude }
+        routeLngs = DoubleArray(routePoints.size) { routePoints[it].longitude }
+        val distance = cumulativeMeters(routePoints)
+        val totalDistance = distance.last()
+        routeRemaining = DoubleArray(distance.size) { totalDistance - distance[it] }
         // 线宽走 GL 表面像素（= 屏上 px / viewScale）：dp 语义屏上恒定；
         // 转角圆滑与主屏同源（RouteSmoothing）
         val density = context.resources.displayMetrics.density
         routePolyline = runCatching {
             a.addPolyline(
                 PolylineOptions()
-                    .addAll(com.amapilot.navigation.RouteSmoothing.smoothPoints(pts))
+                    .addAll(routePoints)
                     .width(ROUTE_WIDTH_DP * density / viewScale)
                     .color(ROUTE_COLOR).zIndex(10f)
                     .lineJoinType(PolylineOptions.LineJoinType.LineJoinRound)
@@ -400,6 +422,35 @@ class ClusterMapPresentation(
             )
         }.getOrNull()
         Log.i(TAG, "cluster route drawn: ${pts.size} points")
+    }
+
+    /** Project the instrument arrow onto the same smoothed geometry as the blue line. */
+    private fun updatePassedRoute(map: AMap, fix: LatLng) {
+        if (routePoints.size < 2) return
+        val now = SystemClock.elapsedRealtime()
+        val dt = if (lastProgressAt == 0L) 0.0 else (now - lastProgressAt) / 1000.0
+        lastProgressAt = now
+        val projection = projectOnRoute(
+            routeLats, routeLngs, routeRemaining, fix.latitude, fix.longitude, lastBoundary,
+        ) ?: return
+        if (projection.second > GRAY_PROJ_MAX_OFFSET_M) return
+        lastBoundary = ratchetBoundary(lastBoundary, projection.first, dt)
+        if (drawnBoundary >= 0 && drawnBoundary - lastBoundary < 1.0) return
+        val points = passedRoutePoints(routePoints, routeRemaining, lastBoundary)
+        if (points.size < 2) return
+        val line = passedPolyline
+        if (line == null) {
+            passedPolyline = map.addPolyline(
+                PolylineOptions().addAll(points).color(PASSED_ROUTE_COLOR).zIndex(12f)
+                    .width(ROUTE_WIDTH_DP * context.resources.displayMetrics.density / viewScale)
+                    .lineJoinType(PolylineOptions.LineJoinType.LineJoinRound)
+                    .lineCapType(PolylineOptions.LineCapType.LineCapRound)
+            ) ?: return
+            Log.i(TAG, "cluster passed route drawn: ${points.size} points")
+        } else {
+            line.setPoints(points)
+        }
+        drawnBoundary = lastBoundary
     }
 
     /** 一拍跟随：解车位/航向/缩放 → 相机（车头向上）+ 箭头。 */
@@ -445,6 +496,7 @@ class ClusterMapPresentation(
                 CameraPosition(fix, zoom, CLUSTER_TILT, lastBearing)
             )
         )
+        if (navi && loc?.coord != null) updatePassedRoute(map, fix)
         updateArrow(map, fix.latitude, fix.longitude, lastBearing, lastBearing)
         if (firstFollowPending) {
             firstFollowPending = false
@@ -495,6 +547,7 @@ class ClusterMapPresentation(
         handler.removeCallbacksAndMessages(null)
         scope.cancel()
         routePolyline = null
+        passedPolyline = null
         destMarker = null
         arrowMarker = null
         // 离屏绝不 onDestroy（引擎重建极慢）：仅暂停渲染

@@ -1,5 +1,7 @@
 package com.amapilot.auto
 
+import com.amap.api.maps.model.LatLng
+
 /**
  * 已走灰线（进度）边界推进规则：GPS 投影（主）+ 引擎剩余里程棘轮（兜底）。
  * 无 Android 依赖，纯 JVM 单测可直接初始化。
@@ -108,4 +110,32 @@ internal fun ratchetBoundary(lastPos: Double, pos: Double, dtSeconds: Double): D
     if (pos > lastPos) return lastPos
     val maxAdvance = GRAY_MAX_DROP_MPS * dtSeconds.coerceAtLeast(0.0) + GRAY_DROP_MARGIN_M
     return if (lastPos - pos > maxAdvance) lastPos - maxAdvance else pos
+}
+
+internal val PASSED_ROUTE_COLOR = 0xFF6B7280.toInt()
+
+/** Cut the rendered route at the traveled boundary, retaining the partial last segment. */
+internal fun passedRoutePoints(
+    points: List<LatLng>,
+    cumFromEnd: DoubleArray,
+    remainingMeters: Double,
+): List<LatLng> {
+    if (points.size < 2 || remainingMeters >= cumFromEnd[0]) return emptyList()
+    var idx = 0
+    while (idx < points.size && cumFromEnd[idx] >= remainingMeters) idx++
+    idx = idx.coerceIn(1, points.size - 1)
+    val cHi = cumFromEnd[idx - 1]
+    val cLo = cumFromEnd[idx]
+    val t = if (cHi > cLo) ((cHi - remainingMeters) / (cHi - cLo)).coerceIn(0.0, 1.0) else 1.0
+    val p0 = points[idx - 1]
+    val p1 = points[idx]
+    val boundary = LatLng(
+        p0.latitude + (p1.latitude - p0.latitude) * t,
+        p0.longitude + (p1.longitude - p0.longitude) * t
+    )
+    val grayPts = ArrayList<LatLng>(idx + 1)
+    grayPts.addAll(points.subList(0, idx))
+    // 退化边界：插值点距顶点过近会产生零长尾段，join 退化使蓝线转角从灰线下露出
+    if (t >= 0.02) grayPts.add(boundary)
+    return grayPts
 }
