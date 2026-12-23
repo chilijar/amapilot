@@ -212,9 +212,10 @@ app/src/main/java/com/amapilot/
 - **ActionStrip / mapActionStrip 硬上限 4 动作**（超限宿主 `validateOrThrow` 抛异常
   杀进程）。"≥1 动作"仅 NavigationTemplate 强制（空/省略 → 模板失败 → Surface 不派发）；
   **MWCT 可整体省略 ActionStrip**（勿挂无功能占位钮）。
-- **搜索屏 = 顶置搜索栏首页 + 二级半屏**：首页 = 历史**地点**行（不记搜索关键词——
-  用户目标始终是地点）+「我的地点 ›」「附近 ›」入口行；输入/手机中继切结果态
-  （导航中置顶途经点开关行）；行点击 = 记地点历史 + 发起导航/加途经点后 pop。
+- **搜索屏 = 顶置搜索栏首页 + 二级半屏**：首页 =「我的地点 ›」入口行**置顶** +
+  历史**地点**行（不记搜索关键词——用户目标始终是地点）+「附近 ›」入口行；
+  输入/手机中继切结果态（导航中置顶途经点开关行）；行点击 = 记地点历史 +
+  发起导航/加途经点后 pop。
 - **`AMapTrafficStatus.linkIndex` 是 link 索引不是坐标索引**：路况分段染色必须经
   link→坐标偏移表换算（`NaviSession.routeLinkStarts`，steps→links 展平+比例缩放），
   否则色带整体错位。

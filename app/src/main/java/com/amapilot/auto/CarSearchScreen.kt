@@ -22,8 +22,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
 /**
- * 车机搜索**首页**：宿主 SearchTemplate（顶置搜索栏 + 列表），默认态为历史地点行
- * 与「我的地点 ›」「附近 ›」入口行，查询切结果态，选点记历史后 pop 回地图。
+ * 车机搜索**首页**：宿主 SearchTemplate（顶置搜索栏 + 列表），默认态为「我的地点 ›」
+ * 入口行（置顶）、历史地点行与「附近 ›」入口行，查询切结果态，选点记历史后 pop 回地图。
  */
 class CarSearchScreen(carContext: CarContext) : Screen(carContext) {
 
@@ -176,9 +176,9 @@ class CarSearchScreen(carContext: CarContext) : Screen(carContext) {
         } else {
             val hist = com.amapilot.data.HistoryStore(carContext).load()
             if (hist.isEmpty()) {
-                list.setNoItemsMessage("搜索目的地或从下方入口选择")
+                list.setNoItemsMessage("搜索目的地或从入口选择")
             }
-            hist.take(MAX_ROWS).forEach { r -> list.addItem(placeRow(r, origin)) }
+            // 入口置顶（我的地点最常用），历史行随其后，附近保持末位
             list.addItem(
                 Row.Builder()
                     .setTitle("我的地点")
@@ -187,6 +187,7 @@ class CarSearchScreen(carContext: CarContext) : Screen(carContext) {
                     .setOnClickListener { screenManager.push(CarPlacesScreen(carContext)) }
                     .build()
             )
+            hist.take(MAX_ROWS).forEach { r -> list.addItem(placeRow(r, origin)) }
             list.addItem(
                 Row.Builder()
                     .setTitle("附近")
