@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 
 /**
  * 车机搜索中继：手机输入文字 → 车机展示结果并选择（车机键盘不可用时手机仅提供输入）。
@@ -24,15 +26,38 @@ object CarSearchRelay {
     val error = MutableStateFlow<String?>(null)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var draftJob: Job? = null
+    private var searchJob: Job? = null
+    @Volatile private var requestId = 0
 
-    /** 手机端提交查询 → 后台检索（距离排序，基准取巡航/导航当前位置）。 */
-    fun submit(context: Context, text: String) {
+    /** 手机端输入草稿，短暂停顿后自动把候选结果送到车机。 */
+    fun updateDraft(context: Context, text: String) {
         val q = text.trim()
+        if (q.isEmpty()) {
+            draftJob?.cancel()
+            return
+        }
+        draftJob?.cancel()
+        draftJob = scope.launch {
+            delay(DRAFT_DEBOUNCE_MS)
+            search(context, q)
+        }
+    }
+
+    /** 手机端提交查询 → 立即检索（距离排序，基准取巡航/导航当前位置）。 */
+    fun submit(context: Context, text: String) {
+        draftJob?.cancel()
+        search(context, text.trim())
+    }
+
+    private fun search(context: Context, q: String) {
         if (q.isEmpty()) return
+        val id = ++requestId
         query.value = q
         searching.value = true
         error.value = null
-        scope.launch {
+        searchJob?.cancel()
+        searchJob = scope.launch {
             val located = runCatching {
                 kotlinx.coroutines.withTimeout(15_000) {
                     val loc = (com.amapilot.navigation.CruiseSession.location.value
@@ -50,6 +75,7 @@ object CarSearchRelay {
                     )
                 }
             }
+            if (id != requestId) return@launch
             searching.value = false
             located.fold(
                 onSuccess = {
@@ -64,8 +90,13 @@ object CarSearchRelay {
         }
     }
 
+    private const val DRAFT_DEBOUNCE_MS = 650L
+
     /** 清空（进入搜索页/退出会话时）。 */
     fun reset() {
+        draftJob?.cancel()
+        searchJob?.cancel()
+        requestId++
         query.value = ""
         results.value = emptyList()
         searching.value = false

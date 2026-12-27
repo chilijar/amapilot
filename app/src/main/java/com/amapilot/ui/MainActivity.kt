@@ -11,18 +11,22 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.ImeAction
 
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amapilot.data.FavoritePlace
@@ -273,6 +277,7 @@ class MainActivity : ComponentActivity() {
                     com.amapilot.data.ShortcutPublisher.refresh(appContext, favorites)
                 }
                 var navigating by remember { mutableStateOf(false) }
+                var carSearchText by rememberSaveable { mutableStateOf("") }
                 var navigateDest by remember { mutableStateOf<com.amap.api.maps.model.LatLng?>(null) }
                 var navigateDestName by remember { mutableStateOf("") }
                 var navigatePathId by remember { mutableStateOf<Int?>(null) }
@@ -302,6 +307,10 @@ class MainActivity : ComponentActivity() {
                 val naviActive by
                     com.amapilot.navigation.NaviSession.activeFlow.collectAsState()
                 androidx.compose.runtime.LaunchedEffect(naviActive) {
+                    if (naviActive) {
+                        carSearchText = ""
+                        com.amapilot.auto.CarSearchRelay.reset()
+                    }
                     if (naviActive && !navigating) {
                         navigateDest = com.amapilot.navigation.NaviSession.destination
                         navigateDestName = com.amapilot.navigation.NaviSession.destinationName
@@ -513,7 +522,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (carConnected) {
-                        CarConnectedScreen(departTick = departTick)
+                        CarConnectedScreen(
+                            departTick = departTick,
+                            queryText = carSearchText,
+                            onQueryChange = { carSearchText = it }
+                        )
                     } else {
                     androidx.compose.foundation.layout.Box(
                         modifier = androidx.compose.ui.Modifier.fillMaxSize()
@@ -777,7 +790,11 @@ class MainActivity : ComponentActivity() {
      *  [departTick] >0 变化 = 「从这里出发」快捷方式进入 → 自动聚焦输入框（手机
      *  打字，结果推到车机搜索屏）。 */
     @androidx.compose.runtime.Composable
-    private fun CarConnectedScreen(departTick: Int = 0) {
+    private fun CarConnectedScreen(
+        departTick: Int = 0,
+        queryText: String,
+        onQueryChange: (String) -> Unit,
+    ) {
         val focusRequester = androidx.compose.ui.focus.FocusRequester()
         androidx.compose.runtime.LaunchedEffect(departTick) {
             if (departTick > 0) {
@@ -824,14 +841,21 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.ui.Modifier.height(24.dp)
             )
             // 搜索输入：手机负责打字，结果在车机屏选择
-            var queryText by androidx.compose.runtime.remember {
-                androidx.compose.runtime.mutableStateOf("")
-            }
             androidx.compose.material3.OutlinedTextField(
                 value = queryText,
-                onValueChange = { queryText = it },
+                onValueChange = {
+                    onQueryChange(it)
+                    com.amapilot.auto.CarSearchRelay.updateDraft(applicationContext, it)
+                },
                 singleLine = true,
-                placeholder = { androidx.compose.material3.Text("在车机屏点搜索，这里输入关键词") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        com.amapilot.auto.CarSearchRelay.submit(applicationContext, queryText)
+                        defaultKeyboardAction(ImeAction.Search)
+                    }
+                ),
+                placeholder = { androidx.compose.material3.Text("输入关键词，车机显示候选地点") },
                 modifier = androidx.compose.ui.Modifier.fillMaxWidth()
             )
             androidx.compose.foundation.layout.Spacer(
@@ -845,7 +869,7 @@ class MainActivity : ComponentActivity() {
                 },
                 enabled = queryText.isNotBlank()
             ) {
-                androidx.compose.material3.Text("搜索（结果显示在车机端）")
+                androidx.compose.material3.Text("搜索并显示完整结果")
             }
         }
     }

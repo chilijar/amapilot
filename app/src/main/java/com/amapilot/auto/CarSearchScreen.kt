@@ -45,10 +45,10 @@ class CarSearchScreen(carContext: CarContext) : Screen(carContext) {
                 return
             }
             showingResults = true
-            loading = true
-            invalidate()
+            // Keep SearchTemplate unchanged while the host keyboard is active.
+            // Rebuilding it for every character can dismiss the keyboard on real head units.
             debounce = scope.launch {
-                delay(400)
+                delay(500)
                 runSearch(text)
             }
         }
@@ -64,17 +64,17 @@ class CarSearchScreen(carContext: CarContext) : Screen(carContext) {
         scope.launch {
             CarSearchRelay.query.collect { q ->
                 if (q.isNotBlank() && screenManager.top === this@CarSearchScreen) {
+                    // Relay owns phone-originated lookup. Avoid a duplicate search here.
                     showingResults = true
-                    loading = true
-                    invalidate()
                     debounce?.cancel()
-                    debounce = scope.launch { runSearch(q) }
                 }
             }
         }
         scope.launch {
             CarSearchRelay.results.collect { res ->
-                if (res.isNotEmpty() && screenManager.top === this@CarSearchScreen) {
+                if (CarSearchRelay.query.value.isNotBlank() &&
+                    screenManager.top === this@CarSearchScreen
+                ) {
                     rows = res.map { SearchPanelRow(it.name, it.address, it.lat, it.lng, it.id) }
                     loading = false
                     showingResults = true
@@ -87,8 +87,6 @@ class CarSearchScreen(carContext: CarContext) : Screen(carContext) {
     private suspend fun runSearch(text: String) {
         val q = text.trim()
         if (q.isEmpty()) return
-        loading = true
-        invalidate()
         val res = runCatching {
             withTimeout(15_000) {
                 val loc = (
