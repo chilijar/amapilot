@@ -26,7 +26,8 @@ app/src/main/java/com/amapilot/
 │   ├── SearchScreen.kt     # 搜索页（联想/历史/结果）
 │   ├── SearchViewModel.kt  # 搜索页 ViewModel（防抖联想）
 │   ├── LocationSources.kt  # 系统 GPS 定位源（绕 AMap 定位鉴权）
-│   └── LocationManager.kt  # （stub）
+│   ├── LocationManager.kt  # （stub）
+│   └── IndoorMap.kt        # 室内图 helper（激活监听/楼层表/切层副本语义）
 ├── navigation/
 │   ├── NaviSession.kt      # 导航数据层（StateFlow，手机+车机共用；路线/路况/车道/已走边界）
 │   ├── NaviText.kt         # 方向卡共用文案 + 距离梯级 + 停止线口径（基础提前量 + 按路口几何自动调整，显示/播报单一来源）
@@ -80,7 +81,7 @@ app/src/main/java/com/amapilot/
 │   ├── ShareReceiveActivity.kt / AmapShareResolver.kt / CoordConverter.kt
 └── ui/
     ├── MainActivity.kt     # 隐私→权限→key→地图/搜索/TBT 页面切换
-    ├── components/         # LaneRow、LaneBarBitmap（lanesImage 位图）、SpeedRing（手机+车机共用）、PrivacyPolicyDialog、GmComponents
+    ├── components/         # LaneRow、LaneBarBitmap（lanesImage 位图）、SpeedRing（手机+车机共用）、IndoorFloorPicker（室内楼层竖排）、PrivacyPolicyDialog、GmComponents
     └── theme/              # Material3 主题（GmIcons/Motion/Shape/Type/Color）
 ```
 
@@ -458,6 +459,47 @@ app/src/main/java/com/amapilot/
   `PoiSearcher.normalizePois`（同 id 去重 + 空 poiId 坐标回退 `poiCoordId`，与
   FavoriteRepository.fromPoi 坐标哈希同格式）；联想去重 `poiID to name`。任何新列表
   以 POI id 为 key 前必须走归一化结果。
+- **室内地图（商场/地库平面图，2026-12 模拟器实测，SDK 11.3.300）**：①SDK 默认**不渲染**
+  室内图，须显式 `AMap.showIndoorMap(true)`（已统一在 `MapHolder.reset` 手机三屏 +
+  `CarMapDisplay` 车机两处）。②激活是**视野驱动**：视野中心落在室内建筑上且
+  zoom ≥ ~18 才激活（`addOnIndoorBuildingActiveListener` 回调），与「车是否真的在建筑/
+  地库里」无关——导航/巡航进地库的自动出图依赖引擎推算流 + 相机跟随把视野带进去。
+  离开建筑 SDK 回调 null（poiid 空）→ 收起选择器。③`IndoorBuildingInfo` 字段直接
+  public 访问；**floor_indexs 负值 = 地下层**（北京apm=[-3,-2,-1,1..6] ↔ B3..6F），
+  activeFloorIndex 是**楼层值**非数组下标。④切层 `setIndoorBuildingInfo(完整副本：
+  poiid+楼层表+目标层)`——直接回传 SDK 持有实例可能不触发重渲染，须构造副本；切换后
+  SDK **不反向回调** activate，副本返回给 UI 更新高亮是必要设计（`selectIndoorFloor`）。
+  ⑤SDK 自带室内楼层 widget（View 层、**会进 uiautomator dump**，勿与自绘混淆）：
+  `uiSettings.isIndoorSwitchEnabled = false` 关闭（MapHolder.reset + CarMapDisplay 已关）。
+  ⑥`AMap.clear()` 清室内监听 → 挂载必须在 AndroidView factory 的 reset 之后
+  （`observeIndoorBuilding`，同 armMapLoadedListener 约束）。⑦**楼层选择器 = 手机
+  专用**（`IndoorFloorPicker` 左侧竖排 CenterStart——右侧被定位 FAB/车机竖排占满，
+  与左下 SpeedRing 不冲突；**当前只接浏览态 MapScreen**，导航/巡航屏
+  （PhoneDrivingScreen）与车机后续接入）；车机不做选层交互（驾驶中不宜触屏，
+  自绘不进宿主焦点环）。地库**无 SDK 楼层定位**（GPS 地下无楼层语义）——选层以
+  用户手动为准。⑧**驾驶态（导航/巡航）的室内图方案（留档未实施，2026-12 模拟器
+  对照实测）**：**从未 FOLLOW 过的地图**（驾驶态从创建起 `LOCATION_TYPE_SHOW`）
+  室内监听全链路死寂——底图类型（NAVI/NORMAL）、楼块开关、监听挂载位置
+  （factory/DisposableEffect）、zoom 20 + 视野中心精确压建筑坐标全部排除（cam
+  监听同位存活作对照）；**FOLLOW 过一段时间后切 SHOW 评估持续**（浏览态铁证：
+  搜索点结果 → focus 断跟切 transparentBrowseStyle 即 SHOW → activate 回调在
+  SHOW 下到达）——SDK 室内模块需要跟随模式武装一次（推测 FOLLOW 期间做室内
+  数据/建筑匹配初始化），之后 SHOW 不停评估。接入方案 = `indoorPinned` 触发式
+  切换（PhoneDrivingScreen/CarMapDisplay）：会话位置流断供 >10s（地库 GPS 失锁
+  且引擎推算停发）→ 切 FOLLOW + 相机钉最后 fix 位（正俯视 zoom 20，apm 实测
+  激活级别；位置流已死无相机抢夺冲突）→ 位置流恢复即切回 SHOW（防 SDK 逐 fix
+  抢夺跟随相机）；**注意若引擎地库推算流活着，断供检测不触发，触发条件须改
+  停车场 link（ownershipType 3/4）为主**；武装的持久性未测（FOLLOW 一次后
+  SHOW 评估保持多久/进程级永久与否）。mapType 用 NAVI 导航底图（室内图渲染与
+  底图类型无关的结论被监听模式变量污染，真车一并验证）。⑨模拟器验证技巧：双击缩放注入
+  须**单条 shell 连发** `input tap x y; input tap x y`（两条独立 adb 调用间隔超双击
+  窗口判定为两次单击）；双击以 tap 点为中心会把视野带走（3 次偏 ~400m）——先搜索
+  POI 点结果（focus 相机保当前 zoom）再双击，tap 点避开 focus pin（双击会被 marker
+  吃掉）；FAB 回中 BROWSE_ZOOM 15.5 < 激活级别，验证须双击到 18+。判据 logcat
+  `-s IndoorMap`（activate/select 探针，map/IndoorMap.kt）+ dump 楼层文本；北京验证
+  场：`geo fix 116.4053 39.9066`（WGS→GCJ 实测偏移 +0.0062 lng/+0.0014 lat）落
+  王府井，搜 apm → 北京apm（B000A842O2，B3~6F 九层含三层地库）。切层实测：tap 3F
+  → 高亮与商铺组（On昂跑/DIOR vs 1F 的 Apple/戴森）同步切换、渲染无加载痕迹。
 
 ## 开发规范
 

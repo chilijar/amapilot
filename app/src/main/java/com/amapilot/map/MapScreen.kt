@@ -217,6 +217,13 @@ fun MapScreen(
     var lastFix by remember { mutableStateOf<LatLng?>(null) }
     val beamIcon = remember { beamDescriptor(context) }
 
+    // 室内图激活建筑（商场/地库平面图）：视野中心进入建筑且 zoom 够高时 SDK 回调，
+    // 离开回调 null 收起楼层选择器；监听在 AndroidView factory 内挂（reset 的
+    // clear() 会清 SDK 全局监听）
+    var indoorBuilding by remember {
+        mutableStateOf<com.amap.api.maps.model.IndoorBuildingInfo?>(null)
+    }
+
     // 传感器航向（旋转矢量）：静止时也有方向；GPS course 优先，传感器次之
     val headingSensor = remember { HeadingSensor(context) }
     DisposableEffect(Unit) {
@@ -611,7 +618,16 @@ fun MapScreen(
     )
 
     Box(modifier = modifier.fillMaxSize()) {
-        AndroidView(factory = { com.amapilot.map.MapHolder.reset(mapView) }, modifier = Modifier.fillMaxSize())
+        AndroidView(
+            factory = {
+                com.amapilot.map.MapHolder.reset(mapView).also { mv ->
+                    // 挂在 reset 之后：clear() 清 SDK 全局监听，factory 每次进屏重挂
+                    // （observeIndoorBuilding 与本屏同包 com.amapilot.map）
+                    mv.map.observeIndoorBuilding { indoorBuilding = it }
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
         // 引擎加载占位（冷启动到首帧）：就绪（MapHolder.mapReady）或 8s 兜底后淡出，
         // 把"空白底色"变成明确的加载态；进程内存活期间引擎常驻，占位不再出现
         val engineReady by com.amapilot.map.MapHolder.mapReady.collectAsState()
@@ -881,6 +897,27 @@ fun MapScreen(
                             onDismiss = onClearSelection
                         )
                     }
+                }
+            }
+        }
+        // 室内图楼层选择器（左侧竖排，与右下定位 FAB 对称避让）：浏览/巡航态视野
+        // 激活室内建筑（商场/地库平面图）且多于一层时出现；路线编辑/抽屉展开时隐藏。
+        // 地库无 SDK 楼层定位（GPS 在地下无楼层语义），选层以用户手动为准
+        if (!routeMode && !drawerExpanded) {
+            indoorBuilding?.let { info ->
+                val floors = indoorFloors(info)
+                if (floors.size > 1) {
+                    com.amapilot.ui.components.IndoorFloorPicker(
+                        floors = floors,
+                        activeIndex = info.activeFloorIndex,
+                        onSelect = { idx ->
+                            mapView.map.selectIndoorFloor(info, idx)
+                                ?.let { indoorBuilding = it }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 12.dp)
+                    )
                 }
             }
         }

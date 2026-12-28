@@ -45,6 +45,11 @@ object MapHolder {
         mapView.map.apply {
             clear()
             showBuildings(true)
+            // 室内地图层（商场/地库平面图，SDK 默认不渲染）：激活由视野+zoom 驱动，
+            // 楼层选择器在消费屏（MapScreen/PhoneDrivingScreen）
+            showIndoorMap(true)
+            // 关 SDK 内置室内楼层控件（与自绘 IndoorFloorPicker 重复且位置不可控）
+            runCatching { uiSettings.isIndoorSwitchEnabled = false }
             if (mapView.width > 0 && mapView.height > 0) {
                 setPointToCenter(mapView.width / 2, mapView.height / 2)
             }
