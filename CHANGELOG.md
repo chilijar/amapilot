@@ -7,6 +7,38 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.31.0] - 2026-12-28
+
+### Added
+
+- Indoor floor plans for covered malls and underground garages on the phone
+  browse map, with a floor picker on the left edge of the screen. The AMap SDK
+  never renders indoor maps unless explicitly enabled, so this arms the indoor
+  layer on the shared map instance and replaces the SDK built-in floor widget
+  with the app's own picker. Coverage depends on what AutoNavi has surveyed
+  (the emulator check used Beijing apm, B3 through 6F). Floor selection is
+  manual by design: GPS carries no floor information underground.
+
+### Fixed
+
+- Navigation survives an Android Auto hard reconnect. A rebuilt navigation
+  screen now re-declares navigation ownership to the host on its first tick,
+  restoring the trip-card close button and the cluster/HUD trip stream after
+  the host rebinds, after a hard disconnect, or when the phone starts
+  navigating before the car connects.
+
+### Still to check on a real car
+
+- Whether the indoor evaluation lights up during navigation and cruise once
+  the location layer has been armed by a short FOLLOW window. The SDK never
+  evaluates indoor buildings on a map that has only ever been in SHOW mode;
+  the integration plan for the driving screens is documented in AGENTS.md.
+- Whether the engine keeps streaming locations inside an underground garage
+  (dead reckoning); this decides the indoor trigger condition for the driving
+  screens and the garage navigation route.
+- The reconnect fix above (host trip-card close and cluster/HUD stream after
+  a hard disconnect while navigating).
+
 ## [0.30.6] - 2026-12-23
 
 ### Added
