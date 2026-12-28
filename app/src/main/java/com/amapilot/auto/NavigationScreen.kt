@@ -107,7 +107,13 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
     private val ticker = object : Runnable {
         private var tick = 0
         private var cardTick = 0
-        private var lastNavi = NaviSession.isActive
+        // 宿主管线**已声明**的导航态（勿初始化为 NaviSession.isActive！）：硬闪断
+        // 重连 / 宿主 rebind / 手机先导航再连车机都会重建本屏与 NavigationManager，
+        // 宿主的 started 记账归零 → 初始 false 让首拍对仍活跃的导航补发
+        // navigationStarted()；不补则宿主 ✕ 失效、TripPusher 的 updateTrip 全被
+        // 宿主按 manager 实例丢弃（行程卡/仪表盘/HUD 推送断流）。同一会话内屏
+        // 不重建（软闪断不触发 onCreateScreen），不会重复声明。
+        private var lastNavi = false
         private var lastCruise = CruiseSession.isActive
         private var lastOverview = false
         private var lastCamMode = CarMapControl.cameraMode.value

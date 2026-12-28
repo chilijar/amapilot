@@ -343,6 +343,18 @@ app/src/main/java/com/amapilot/
   病灶。DHU 验证：断连期 `adb emu geo fix` 移位（模拟器无人监听时 lastKnown 不更新=
   测试局限，真机不受影响；需 MainActivity 在前台监听 GPS 才能模拟新鲜 lastKnown）→
   重连首拍日志 `reattach snap to live fix (<GCJ>)` 即修复生效。
+- **硬闪断重连后宿主管线须重新声明导航所有权（2026-12 修复）**：重连/宿主 rebind/
+  手机先导航再连车机都会重建 NavigationScreen 与 NavigationManager 实例，宿主的
+  `navigationStarted` 记账归零——`NavigationScreen.ticker.lastNavi` 勿初始化为
+  `NaviSession.isActive`（活跃导航下首拍 `navi==lastNavi` 永不触发同步 = 宿主 ✕ 失效、
+  `TripPusher.updateTrip` 按 manager 实例记账全被丢弃、行程卡/仪表盘/HUD 断流）；
+  已改初始 false（语义 = 宿主已声明态），首拍自动补发 started。同一会话内屏不重建
+  （软闪断不触发 onCreateScreen）不会重复声明。**硬边界（用户暂缓，勿误判已修）**：
+  硬闪断 = 宿主 unbind 后进程失去前台凭证（manifest 无自有 FGS、MainActivity 真车
+  导航时在后台）→ cached 被杀 → `NaviSession` 纯内存单例随进程消失 = 重连后导航丢失
+  须手动重开。治本方案 = 导航/巡航激活期间挂 `foregroundServiceType=location` 前台
+  服务（车机首发时 Android 14+ FGS 启动政策可能拒绝，须 try-catch 降级 + 多时机
+  补试，真车验证），备选 = 导航意图持久化 + 重连自动重算恢复（30min 超时）。
 - **停车态判定 = `StandstillGate`（2026-12 真车反馈：停车时车速环冒 2/5km/h 极低速
   + 车位小范围抖动）**：根因 = 静止时引擎/GPS 速度噪声 2~5km/h（多普勒/地图匹配）
   + GPS fix 游走 ±3~15m，外推与残差吸收都追噪声跑。速度证据优先级 = **车表轮速
