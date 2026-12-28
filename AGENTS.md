@@ -87,11 +87,62 @@ app/src/main/java/com/amapilot/
 
 ## 高德 SDK 集成陷阱（结论速查）
 
-- **无可嵌入导航 View**：`AMapNaviView` 不存在；入口 = `AmapNaviPage.showRouteActivity` +
-  `AmapNaviParams(start, ways, end, DRIVER, AmapPageType.NAVI)` +
-  `setNeedCalculateRouteWhenPresent(false)`（跳过 SDK 路线预览直达 TBT）。
-  `getCustomNaviView/BottomView` 钩子调用链存在但容器从不显示——自绘 UI 只能走
-  MapView + AMapNavi 数据回调（TbtScreen 方案）。
+- **可嵌入导航 View = `AMapNaviView`（2026-12 实验实证，推翻旧结论「不存在」）**：
+  `com.amap.api.navi.AMapNaviView`（FrameLayout）在一体包 11.3.300 里完整可用——
+  SDK 自家 `AmapRouteActivity` 用的就是它；可放进自建 Activity（`AMapNaviView(ctx,
+  options)` + `onCreate(bundle, activity, AmapPageType.NAVI)` + onResume/onPause/
+  onDestroy + `AMapNavi.getInstance().calculateDriveRoute/startNavi` 驱动，地图/
+  路线/箭头/跟随相机/自动 zoom 全由 SDK 管）。debug 实验页：
+  `src/debug/.../SdkNaviTestActivity.kt`（`am start -n com.amapilot/.navigation
+  .SdkNaviTestActivity --ei mode 1`；mode 0=SDK 默认基线、2/3=路口放大图移位对比）。
+  削减与定制 API 实测结论（全部模拟器 EMULATOR 验证）：
+  ① `setLayoutVisible(false)` 一键藏全部内置 UI（顶卡/底栏/缩放钮/全览钮/路况条），
+  只剩路线+车标+大转向箭头；② 车箭头 = `setCarBitmap(自绘位图)`（替换白盘/光晕/蓝三角）；
+  ③ **罗盘方位环是两层渲染，须两个开关都关**：圈层 = `setCarOverlayVisible(false)`
+  （「车 overlay」装饰层；车标本体走定位图层不受影响），字标层（东南西北 + 红北徽）
+  = `setFourCornersBitmap(透明位图)`（fourCorners 即四个方位角位图）。`setCompassEnabled
+  (false)`/`DirectionView` 替换均无效——DirectionView 在削减态下从不创建；④ 路线白色鱼骨 = 路线上的
+  arrowOnTrafficRoute **纹理**（`RouteOverlayOptions.setArrowOnTrafficRoute(透明位图)`，
+  `setArrowColor(TRANSPARENT)` 无效）；已走段鱼骨 = `setPassRoute/setPassFairRoute
+  (纯灰块)` 保线去箭头；⑤ 车↔终点白色直线 = `setLeaderLineEnabled(0)`；⑥ 电子眼
+  显示 = `setMonitorCameraBitmap(透明位图)` + `setShowCameraDistance(false)`（实测
+  `setOnRouteCameShow`/`setCameraBubbleShow` 都压不住路线旁的红环气泡——那层的
+  正主是 monitorCamera 标记位图），pref 关=换透明位图、开=默认 → 与自家「电子眼
+  播报」开关同源联动；⑦ 相机三态 = `setNaviMode(CAR_UP/NORTH_UP)` + `displayOverview()` +
+  `recoverLockMode()`（vision 实测三态全部生效）；**⑧ 操作绑定层（BottomBar 移植
+  实测）**：自绘 TBT 的交互全在 Compose 层、地图上方，换 SDK 底图不受影响——上拉
+  面板（垂直手势+把手+ModalBottomSheet，展开时地图继续跑）、取消导航（finish）、
+  换路（以**当前位置**为起点轮换策略 `calculateDriveRoute` 重算，引导不中断，与手机
+  TBT recalculate 同语义）、路线步骤列表（`navi.naviPath.steps` 实时数据；step 无
+  路名字段只有 length/time）、车速环（onLocationChange speed×3.6）；沿途搜索/
+  途经点/设置面板/步骤预览/语音播报（GuidanceController 接 NaviInfo）= 真迁移
+  待接项；⑨ 车道数据 = `showLaneInfo/
+  hideLaneInfo` 引擎回调，**与 SDK 车道条渲染无关**——削减态照常推送，可喂自绘
+  LaneRow（归一化逻辑同 NaviSession：数组版每车道 backgroundLane 优先、单条版整组
+  拆分）；⑩ 路口放大图 = **三种 cross 开关全关才彻底不显示**（`setRealCrossDisplayShow
+  (false)` + `setModeCrossDisplayShow(false)` + `setEyrieCrossDisplay(false)`，只关前
+  两个时面板仍会在默认位置冒出——eyrie 是第三种）——**产品定稿：全关，路口引导只留
+  自绘方向卡**（放大图与方向卡职责重叠且覆盖地图中央）；`setCrossLocation(landscape,
+  vertical)` **只控位置不控尺寸**（SDK 默认近正方形 ~1020×1040；窄 rect 不缩放，若
+  未来要恢复放大图此 API 挪位置）；⑪ 自定义 Activity 子类 =
+  `AmapNaviPage.showRouteActivity(ctx, params, callback, Class<AmapRouteActivity>)`
+  重载（未实验）。**⑫ 室内图在 AMapNaviView 上不可用（2026-12 实验定论）**：
+  导航到「地下停车场」POI（搜索拿真实坐标）→ 引擎把终点**吸附到最近街道**（apm 地库
+  POI 坐标 → 车停在楼边北湾子胡同，车库内部道路不作算路终点锚）；zoom 20 + 相机
+  压楼体 footprint + 定位层持续 FOLLOW 武装（MapView 的武装手法）——室内激活回调
+  **零触发**；结构证据：AMapNaviView 全类无 indoor API、navi 包字节码不引用
+  IndoorBuilding/showIndoorMap（室内模块只在 maps 包），其实内部定位层由 navi
+  控制器接管（custom.a 自持 AMapLocationListener），外部 myLocationStyle 武装会被
+  顶回。高德 App 的地库模式不走这条嵌入链路；地库显示的可行路径 = 混合方案（检测
+  停车场 link/位置流断供 → 切自研 MapView（MapHolder 室内全链路已验）渲染平面图 →
+  出库切回 navi view）。**坐标探针技巧**：拿 POI 真实坐标 = 浏览态 app 搜 POI →
+  点结果 → 设为目的地 → logcat `-s AmapilotPoi` 的 `planRoute to=(lat,lng)`。
+  另：EMULATOR 怪癖——onLocationChange 的 speed 把 setEmulatorNaviSpeed 的 km/h
+  值当 m/s 报（×3.6 后显示 162 km/h），真机 GPS 正常。旧入口 `AmapNaviPage.showRouteActivity` + `AmapNaviParams` +
+  `setNeedCalculateRouteWhenPresent(false)` 仍有效（备用 `NavigationLauncher`）；
+  其 `INaviInfoCallback.getCustomNaviView/getCustomNaviBottomView` 注入的是 SDK
+  布局里的三个 FrameLayout 容器（实测曾不显示，未复验）。巡航可复用同构：
+  `AMapNavi.startAimlessMode` + AimlessModeListener。
 - **模拟器定位被海外权益拦截**（fake 基站海外 MCC → `INSUFFICIENT_ABROAD_PRIVILEGES`）：
   用 `setLocationSource(systemGpsSource(...))` 直读系统 GPS；TBT/巡航用 NaviSession 位置源。
 - **manifest 必需**：`APSService`（`com.amap.api.location.APSService`）、`WAKE_LOCK`、
