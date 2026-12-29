@@ -213,10 +213,11 @@ class SdkNaviTestActivity : ComponentActivity() {
         }
 
         override fun onLocationChange(location: AMapNaviLocation?) {
-            // 车速（引擎 m/s → km/h）+ 当前位（换路重算的起点用）
+            // 车速：EMULATOR 模式 speed 字段直接携带 km/h（实测车按配置速度移动，
+            // 勿 ×3.6——那是显示侧错误）；真机 GPS 才是 m/s
             location ?: return
             lastFix = location.coord?.let { NaviLatLng(it.latitude, it.longitude) }
-            naviUi = naviUi.copy(speedKmh = (location.speed * 3.6f).toInt().coerceAtLeast(0))
+            naviUi = naviUi.copy(speedKmh = location.speed.toInt().coerceAtLeast(0))
         }
     }
 
