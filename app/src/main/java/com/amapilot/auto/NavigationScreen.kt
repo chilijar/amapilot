@@ -564,8 +564,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
                     }
                 },
             )
-            val ordered = if (CarMapControl.metrics.value.rightHandDrive) actions.asReversed() else actions
-            ordered.forEach(b::addAction)
+            actions.forEach(b::addAction)
             return b.build()
         }
         // 空闲/巡航顶栏 = 搜索钮（空 strip 抛 IllegalStateException = 宿主错误屏）

@@ -269,6 +269,18 @@ object CarUiGeometry {
         }
     }
 
+    /** SDK car anchor in a media split, centered within the map pane beside the rail. */
+    fun sdkAnchorX(m: CarScreenMetrics, overlayColumnWidth: Int): Int {
+        if (m.rightHandDrive || !m.hostCardColumn || m.insetRight < CarScreenMetrics.RIGHT_INSET_APPLY_MIN) {
+            return mapCenterX(m, overlayColumnWidth)
+        }
+        // The host already excludes the trip card. Only shift toward the pane center
+        // when there is room to keep the arrow clear of the card on narrower splits.
+        val paneCenter = (m.leftSoft + m.right) / 2
+        val safeLeft = m.left + MAP_CENTER_CLEARANCE
+        return paneCenter.coerceAtLeast(safeLeft).coerceAtMost((m.left + m.right) / 2)
+    }
+
     /** 地图取景中心 Y：默认可见区中心，但保证车头（中心下方 [carAheadPx]，调用方
      *  传低速档锚点）不落到按钮行底下（矮窗下低速锚点就会压到按钮行）。 */
     fun mapCenterY(m: CarScreenMetrics, carAheadPx: Int, hasBottomCards: Boolean): Int {
@@ -408,10 +420,9 @@ object CarUiGeometry {
     /** 车速环与右竖排的水平间距（也是与左列卡片的最低留隙，见 [speedBadgeFits]）。 */
     const val SPEED_BADGE_RAIL_GAP = 8
 
-    /** Keep the speed ring inside the map, on the opposite side of the app-owned card. */
+    /** Anchor the speed ring immediately left of the host's right-side map chips. */
     fun speedBadgeX(m: CarScreenMetrics): Int =
-        if (m.rightHandDrive) m.left + m.railZone - SELF_RAIL_BTN + SPEED_BADGE_RAIL_GAP
-        else (selfRailX(m) - SPEED_BADGE_RAIL_GAP - SPEED_BADGE_SIZE).coerceAtLeast(m.left)
+        (selfRailX(m) - SPEED_BADGE_RAIL_GAP - SPEED_BADGE_SIZE).coerceAtLeast(m.left)
 
     /** 常态靠底钮对齐；右下角标识与车速环相交时，只把车速环上移。 */
     fun speedBadgeY(m: CarScreenMetrics, logoWidth: Int = 0, logoHeight: Int = 0): Int {
@@ -429,11 +440,8 @@ object CarUiGeometry {
     fun speedBadgeFits(m: CarScreenMetrics, logoWidth: Int = 0, logoHeight: Int = 0): Boolean {
         val speedX = speedBadgeX(m)
         val turnX = turnCardX(m)
-        val gap = if (m.rightHandDrive && !m.hostCardColumn) {
-            turnX - (speedX + SPEED_BADGE_SIZE)
-        } else {
-            speedX - (turnX + turnCardWidth(m))
-        }
+        val cardRight = turnX + turnCardWidth(m)
+        val gap = maxOf(speedX - cardRight, turnX - (speedX + SPEED_BADGE_SIZE))
         return gap >= SPEED_BADGE_RAIL_GAP && speedX + SPEED_BADGE_SIZE <= m.right &&
             speedBadgeY(m, logoWidth, logoHeight) >= m.top
     }

@@ -1,5 +1,6 @@
 package com.amapilot.navigation
 
+import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -74,6 +75,11 @@ import com.amap.api.maps.model.MyLocationStyle
 import com.amap.api.maps.model.PolylineOptions
 import com.amapilot.map.MapHolder
 import com.amapilot.map.PhoneMapCamera
+import com.amapilot.map.observeIndoorBuilding
+import com.amapilot.map.selectIndoorFloor
+import com.amapilot.ui.DebugGarageNavigation
+import com.amapilot.navigation.sdk.PhoneCameraMode
+import com.amapilot.navigation.sdk.PhoneSdkNaviView
 import com.amapilot.ui.components.NavigationLaneVisibility
 import com.amapilot.ui.components.NavigationManeuverIcon
 import com.amapilot.ui.components.SpeedRing
@@ -114,6 +120,7 @@ fun PhoneDrivingScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val navi by NaviSession.state.collectAsState()
+    val indoorFix by IndoorFixSession.fix.collectAsState()
     val lanes by NaviSession.lanes.collectAsState()
     val mapView = remember { MapHolder.acquire(context) }
     // 算路前保留巡航最后一拍；离开巡航会清空会话位置。
@@ -124,6 +131,9 @@ fun PhoneDrivingScreen(
     val showingNavigation = navigating && !planFromCruise
     val showingNavigationNow by rememberUpdatedState(showingNavigation)
     val locationSource = remember(mapView) { drivingLocationSource { showingNavigationNow } }
+    var indoorBuilding by remember(mapView) {
+        androidx.compose.runtime.mutableStateOf<com.amap.api.maps.model.IndoorBuildingInfo?>(null)
+    }
     var panelExpanded by remember(navigating) { androidx.compose.runtime.mutableStateOf(false) }
     var chromeShown by remember { androidx.compose.runtime.mutableStateOf(false) }
     LaunchedEffect(Unit) { chromeShown = true }
@@ -178,11 +188,27 @@ fun PhoneDrivingScreen(
         if (navigating && navi.arrived) onArrived()
     }
 
+    LaunchedEffect(indoorFix?.floor, indoorBuilding?.poiid) {
+        val fixFloor = indoorFix?.floor?.let(::parseIndoorFloorIndex) ?: return@LaunchedEffect
+        val building = indoorBuilding ?: return@LaunchedEffect
+        mapView.map.selectIndoorFloor(building, fixFloor)?.let { indoorBuilding = it }
+    }
+
     LaunchedEffect(isNight) {
         mapView.map.setMapType(
             if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
             else com.amap.api.maps.AMap.MAP_TYPE_NAVI
         )
+    }
+
+    if (showingNavigation) {
+        PhoneSdkNavigationScreen(
+            navi = navi,
+            lanes = lanes,
+            onExit = onExit,
+            isNight = isNight,
+        )
+        return
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -248,6 +274,15 @@ fun PhoneDrivingScreen(
         AndroidView(
             factory = {
                 MapHolder.reset(mapView).map.apply {
+                    // Reset clears the map's global listeners, so attach the indoor observer here.
+                    observeIndoorBuilding { info ->
+                        indoorBuilding = info
+                        val requestedFloor = DebugGarageNavigation.requestedFloor.value
+                            ?: indoorFix?.floor?.let(::parseIndoorFloorIndex)
+                        if (info != null && requestedFloor != null) {
+                            selectIndoorFloor(info, requestedFloor)?.let { indoorBuilding = it }
+                        }
+                    }
                     uiSettings.isZoomControlsEnabled = false
                     showBuildings(false)
                     isTrafficEnabled = true
@@ -362,10 +397,24 @@ fun PhoneDrivingScreen(
             var previousFix: LatLng? = null
             var firstFix = true
             val locations = if (showingNavigation) NaviSession.location else CruiseSession.location
-            locations.collect { loc ->
-                val l = loc ?: return@collect
-                val coord = l.coord ?: return@collect
-                val fix = LatLng(coord.latitude, coord.longitude)
+            kotlinx.coroutines.flow.combine(locations, IndoorFixSession.fix) { loc, indoor ->
+                loc to indoor
+            }.collect { (l, sample) ->
+                val indoor = sample?.takeIf {
+                    android.os.SystemClock.elapsedRealtime() - it.timestampMs in 0L..5_000L
+                }
+                val coord = l?.coord
+                val rawFix = coord?.let { LatLng(it.latitude, it.longitude) }
+                if (rawFix == null && indoor == null) return@collect
+                val fix = indoor?.position ?: rawFix ?: return@collect
+                if (indoor != null) {
+                    android.util.Log.d(
+                        "IndoorFix",
+                        "map consume source=${indoor.source} floor=${indoor.floor} " +
+                            "pos=${indoor.position} acc=${indoor.accuracyMeters} " +
+                            "nav=${rawFix?.latitude},${rawFix?.longitude}"
+                    )
+                }
                 val navState = NaviSession.state.value
                 val standstill = if (showingNavigation) navState.standstill else CruiseSession.state.value.standstill
                 val held = stopPosition
@@ -375,8 +424,9 @@ fun PhoneDrivingScreen(
                 stopPosition = position.takeIf { standstill }
                 lastBearing = when {
                     standstill && position === held -> lastBearing
-                    l.roadBearing in 0.1f..359.9f -> l.roadBearing
-                    l.bearing in 0.1f..359.9f -> l.bearing
+                    indoor != null -> indoor.bearingDegrees ?: lastBearing
+                    l?.roadBearing?.let { it in 0.1f..359.9f } == true -> l.roadBearing
+                    l?.bearing?.let { it in 0.1f..359.9f } == true -> l.bearing
                     !showingNavigation -> cruiseBearing(previousFix, fix) ?: lastBearing
                     else -> lastBearing
                 }
@@ -455,6 +505,37 @@ fun PhoneDrivingScreen(
         if (!showingNavigation) return@Box
 
         NavigationRouteOverlay(mapView, destination)
+        indoorFix?.takeIf {
+            android.os.SystemClock.elapsedRealtime() - it.timestampMs in 0L..5_000L
+        }?.let { fix ->
+            androidx.compose.material3.Surface(
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 72.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.94f),
+            ) {
+                Text(
+                    "室内样本 ${fix.floor} · ±${fix.accuracyMeters.toInt()}m",
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+        indoorBuilding?.let { info ->
+            val floors = com.amapilot.map.indoorFloors(info)
+            if (floors.size > 1) {
+                com.amapilot.ui.components.IndoorFloorPicker(
+                    floors = floors,
+                    activeIndex = info.activeFloorIndex,
+                    onSelect = { floorIndex ->
+                        mapView.map.selectIndoorFloor(info, floorIndex)
+                            ?.let { indoorBuilding = it }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 12.dp)
+                )
+            }
+        }
         androidx.compose.animation.AnimatedVisibility(
             visible = chromeShown,
             enter = androidx.compose.animation.slideInVertically(
@@ -469,7 +550,10 @@ fun PhoneDrivingScreen(
                 .align(Alignment.TopCenter)
                 .onGloballyPositioned { cardBottom = it.boundsInParent().bottom.toInt() }
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(
+                    horizontal = PhoneNavigationLayout.overlayHorizontalPadding,
+                    vertical = PhoneNavigationLayout.overlayVerticalPadding
+                )
         ) {
             if (previewStep != null) StepPreviewCard(step = previewStep)
             else TurnCard(navi = navi, lanes = lanes)
@@ -492,8 +576,7 @@ fun PhoneDrivingScreen(
             ) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .navigationBarsPadding()
-                .padding(start = 16.dp, bottom = 92.dp)
+                .phoneSpeedRingPlacement()
         ) {
             SpeedRing(
                 speedKmh = navi.speedKmh,
@@ -596,8 +679,7 @@ fun PhoneDrivingScreen(
             ),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 92.dp)
+                .phoneCameraButtonPlacement()
         ) {
             val camIcon = when (cameraMode) {
                 TbtCameraMode.FOLLOW -> com.amapilot.ui.theme.GmIcons.CameraFollow
@@ -638,6 +720,132 @@ fun PhoneDrivingScreen(
                         }
                     }
                 }
+            )
+        }
+    }
+}
+
+/** Phone navigation chrome over the AMap-owned navigation renderer. */
+@Composable
+private fun PhoneSdkNavigationScreen(
+    navi: NaviState,
+    lanes: List<NaviSession.LaneCell>,
+    onExit: () -> Unit,
+    isNight: Boolean,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var cameraMode by remember { mutableStateOf(PhoneCameraMode.FOLLOW) }
+    var panelExpanded by remember { mutableStateOf(false) }
+    var showSteps by remember { mutableStateOf(false) }
+    var viewHost by remember { mutableStateOf<PhoneSdkNaviView?>(null) }
+    val steps by NaviSession.routeSteps.collectAsState()
+    var previewIndex by remember { mutableStateOf<Int?>(null) }
+    val preview = previewIndex?.let(steps::getOrNull)
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            FrameLayout(ctx).also { host ->
+                viewHost = PhoneSdkNaviView(ctx, host).also {
+                    it.setCameraMode(cameraMode)
+                    it.resume()
+                }
+            }
+        },
+        update = { viewHost?.view?.let { view ->
+            val type = if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
+                else com.amap.api.maps.AMap.MAP_TYPE_NAVI
+            view.map.mapType = type
+        } },
+    )
+    DisposableEffect(lifecycleOwner, viewHost) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewHost?.resume()
+                Lifecycle.Event.ON_PAUSE -> viewHost?.pause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewHost?.release()
+            viewHost = null
+        }
+    }
+    LaunchedEffect(cameraMode) { viewHost?.setCameraMode(cameraMode) }
+    LaunchedEffect(preview) {
+        preview?.let { step ->
+            viewHost?.preserveUserCamera()
+            viewHost?.view?.map?.moveCamera(
+                CameraUpdateFactory.newLatLngZoom(LatLng(step.lat, step.lng), 17f)
+            )
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = preview == null,
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            if (preview != null) StepPreviewCard(preview) else TurnCard(navi, lanes)
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !panelExpanded && preview == null,
+            modifier = Modifier.align(Alignment.BottomStart).phoneSpeedRingPlacement()
+        ) { SpeedRing(speedKmh = navi.speedKmh, limitKmh = navi.limitKmh) }
+
+        if (preview != null) {
+            PreviewBar(
+                navi = navi,
+                index = previewIndex ?: 0,
+                total = steps.size,
+                step = preview,
+                onPrev = { previewIndex = ((previewIndex ?: 0) - 1).coerceAtLeast(0) },
+                onNext = { previewIndex = ((previewIndex ?: 0) + 1).coerceAtMost(steps.lastIndex) },
+                onExit = { previewIndex = null; cameraMode = PhoneCameraMode.FOLLOW },
+            )
+        } else {
+            BottomBar(
+                navi = navi,
+                onExit = onExit,
+                expanded = panelExpanded,
+                onExpandedChange = { panelExpanded = it },
+                onOpenSteps = { panelExpanded = false; showSteps = true },
+            )
+        }
+        if (showSteps) {
+            StepsSheet(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                onBack = { showSteps = false },
+                onStepTap = { step ->
+                    showSteps = false
+                    previewIndex = steps.indexOf(step)
+                },
+            )
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = preview == null,
+            modifier = Modifier.align(Alignment.BottomEnd).phoneCameraButtonPlacement(),
+        ) {
+            val icon = when (cameraMode) {
+                PhoneCameraMode.FOLLOW -> com.amapilot.ui.theme.GmIcons.CameraFollow
+                PhoneCameraMode.NORTH -> com.amapilot.ui.theme.GmIcons.CameraNorth
+                PhoneCameraMode.OVERVIEW -> com.amapilot.ui.theme.GmIcons.CameraOverview
+            }
+            com.amapilot.ui.components.GmFab(
+                icon = icon,
+                contentDescription = "视角切换（跟随/北向上/全览）",
+                onClick = {
+                    cameraMode = when (cameraMode) {
+                        PhoneCameraMode.FOLLOW -> PhoneCameraMode.NORTH
+                        PhoneCameraMode.NORTH -> if (NaviSession.routePoints.value.orEmpty().size >= 2)
+                            PhoneCameraMode.OVERVIEW else PhoneCameraMode.FOLLOW
+                        PhoneCameraMode.OVERVIEW -> PhoneCameraMode.FOLLOW
+                    }
+                },
             )
         }
     }
@@ -1408,6 +1616,15 @@ private const val OVERVIEW_ANIM_MS = 600L
 
 /** 全览取景留白（像素）：与 MapScreen 路线预览同源（200px）。 */
 private const val TBT_OVERVIEW_PAD = 200
+
+/** Convert common B1/B2/1F labels into AMap indoor floor indexes. */
+private fun parseIndoorFloorIndex(floor: String): Int? {
+    val normalized = floor.trim().uppercase()
+    val basement = Regex("B(\\d+)").matchEntire(normalized)?.groupValues?.get(1)?.toIntOrNull()
+    if (basement != null) return -basement
+    val above = Regex("(\\d+)F").matchEntire(normalized)?.groupValues?.get(1)?.toIntOrNull()
+    return above?.minus(1)
+}
 
 /** TBT 相机三态：跟随/北向上/全览（与车机右竖排 toggle 同语义）。 */
 private enum class TbtCameraMode { FOLLOW, NORTH, OVERVIEW }

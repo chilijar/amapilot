@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amapilot.R
 import com.amapilot.navigation.CruiseState
+import com.amapilot.navigation.IndoorFixSession
 import com.amapilot.navigation.NaviSession
 import com.amapilot.navigation.NaviState
 import com.amapilot.navigation.alongLine
@@ -166,6 +167,7 @@ fun CarMapOverlay(
     // 搜索状态 pill（算路中/搜索中反馈）
     val searchStatus by CarMapControl.searchStatus.collectAsState()
     val routeSelectStatus by CarMapControl.routeSelectStatus.collectAsState()
+    val indoorFix by IndoorFixSession.fix.collectAsState()
     // 退场动画快照：exit 期间 navi/cruise 已 null，!! 会 NPE；留住最后非空值
     var lastNavi by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(navi)
@@ -214,6 +216,23 @@ fun CarMapOverlay(
     Box(Modifier.fillMaxSize()) {
         // 叠加层配色（与底图昼夜同源）
         val c = carPalette()
+        indoorFix?.takeIf {
+            android.os.SystemClock.elapsedRealtime() - it.timestampMs in 0L..5_000L
+        }?.let { fix ->
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = c.bg,
+            ) {
+                Text(
+                    "${if (fix.source == "debug-replay") "INDOOR SAMPLE" else "室内"} ${fix.floor} · ±${fix.accuracyMeters.toInt()}m",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    color = c.textPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
 
         // ── 搜索入口 = 宿主 rail 搜索 chip（旋钮/触摸共通道）；此处只留状态 pill ──
 
@@ -547,7 +566,7 @@ private fun formatCarEta(remainSeconds: Int): String {
 
 /** 车机车速环 = 共用 [com.amapilot.ui.components.SpeedRing] 的车机配色封装：
  *  尺寸同源 [CarUiGeometry.SPEED_BADGE_SIZE]；底/文字随昼夜（与卡片同源），
- *  超限速文字行 accent 色，超速分档变色。 */
+ *  仅显示当前车速，超速分档变色。 */
 @Composable
 private fun CarSpeedBadge(speedKmh: Int, limitKmh: Int, modifier: Modifier = Modifier) {
     val c = carPalette()
@@ -562,9 +581,6 @@ private fun CarSpeedBadge(speedKmh: Int, limitKmh: Int, modifier: Modifier = Mod
         subTextColor = c.textSecondary,
         speedFontSize = 20.sp,
         unitFontSize = 8.sp,
-        stackLabels = true,
-        limitLabel = if (limitKmh > 0) {
-            { Text("限 $limitKmh", color = CarAccent, fontSize = 9.sp, lineHeight = 9.sp) }
-        } else null
+        stackLabels = true
     )
 }

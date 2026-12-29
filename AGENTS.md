@@ -29,9 +29,10 @@ app/src/main/java/com/amapilot/
 │   ├── LocationManager.kt  # （stub）
 │   └── IndoorMap.kt        # 室内图 helper（激活监听/楼层表/切层副本语义）
 ├── navigation/
+│   ├── sdk/                # AMapNaviView 手机导航渲染器（SDK 地图/路线/车标/相机）
 │   ├── NaviSession.kt      # 导航数据层（StateFlow，手机+车机共用；路线/路况/车道/已走边界）
 │   ├── NaviText.kt         # 方向卡共用文案 + 距离梯级 + 停止线口径（基础提前量 + 按路口几何自动调整，显示/播报单一来源）
-│   ├── TbtScreen.kt        # 自研 TBT 屏（转向卡/上拉面板/车速环）
+│   ├── PhoneDrivingScreen.kt # 手机导航/巡航入口；导航地图交给 navigation/sdk，叠加层保留 Compose
 │   ├── RoutePlanner.kt     # 多路线驾车规划
 │   ├── RouteSmoothing.kt   # 路线转角圆滑（二次贝塞尔，全部转角统一小弧 CUT_METERS；绘制消费层换算）
 │   ├── StandstillGate.kt   # 停车态判定（车表轮速优先、EMA+锚点逃逸兜底；速度归零+冻结死区）
@@ -84,6 +85,9 @@ app/src/main/java/com/amapilot/
     ├── components/         # LaneRow、LaneBarBitmap（lanesImage 位图）、SpeedRing（手机+车机共用）、IndoorFloorPicker（室内楼层竖排）、PrivacyPolicyDialog、GmComponents
     └── theme/              # Material3 主题（GmIcons/Motion/Shape/Type/Color）
 ```
+
+
+- **导航渲染架构（SDK view 定稿）**：手机与 Android Auto 导航态地图统一由 `AMapNaviView` 渲染，负责底图、导航路线、已走段、车标、机动箭头和引擎导航相机。路线规划/会话/播报/路线选择仍由 `RoutePlanner`、`NaviSession` 与 `GuidanceController` 持有；转向卡、车道、车速、设置及宿主模板由 Compose/car-app 负责。巡航和浏览态继续使用 `MapView`。原自绘 TBT 地图渲染器、车机 Presentation 与 SDK 验证页快照放在仓库根 `archive/navigation-self-drawn/`，不属于 Gradle source set。
 
 ## 高德 SDK 集成陷阱（结论速查）
 
@@ -580,8 +584,9 @@ app/src/main/java/com/amapilot/
   离开建筑 SDK 回调 null（poiid 空）→ 收起选择器。③`IndoorBuildingInfo` 字段直接
   public 访问；**floor_indexs 负值 = 地下层**（北京apm=[-3,-2,-1,1..6] ↔ B3..6F），
   activeFloorIndex 是**楼层值**非数组下标。④切层 `setIndoorBuildingInfo(完整副本：
-  poiid+楼层表+目标层)`——直接回传 SDK 持有实例可能不触发重渲染，须构造副本；切换后
-  SDK **不反向回调** activate，副本返回给 UI 更新高亮是必要设计（`selectIndoorFloor`）。
+  poiid+楼层表+目标层)`——SDK 11.3.300 内部强转回调对象的运行时子类，副本必须保留实际类型与建筑元数据
+  （`selectIndoorFloor`）；直接 new 公开基类会触发被 SDK 吞掉的 ClassCastException，
+  画面停在原楼层。2026-12-29 DHU 实证修复后 active=-3/B3 回调到达，截图显示编号车位。
   ⑤SDK 自带室内楼层 widget（View 层、**会进 uiautomator dump**，勿与自绘混淆）：
   `uiSettings.isIndoorSwitchEnabled = false` 关闭（MapHolder.reset + CarMapDisplay 已关）。
   ⑥`AMap.clear()` 清室内监听 → 挂载必须在 AndroidView factory 的 reset 之后

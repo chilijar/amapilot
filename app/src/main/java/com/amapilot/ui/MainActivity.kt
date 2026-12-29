@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
     /** 待消费的快捷方式 action（组合内 LaunchedEffect 观察消费一次）。 */
     private val pendingShortcutAction = androidx.compose.runtime.mutableStateOf<String?>(null)
     private var pendingShortcutDest: Triple<Double, Double, String>? = null
+    private val pendingDebugIntent = androidx.compose.runtime.mutableStateOf<android.content.Intent?>(null)
 
     /** 解析「回家/去公司/从这里出发」意图；非法目的地静默丢弃（回到地图）。 */
     private fun consumeShortcutIntent(intent: android.content.Intent?) {
@@ -109,6 +110,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         consumeShortcutIntent(intent)
+        pendingDebugIntent.value = intent
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -186,6 +188,7 @@ class MainActivity : ComponentActivity() {
         }
         // 桌面快捷方式意图（冷启动进入）
         consumeShortcutIntent(intent)
+        pendingDebugIntent.value = intent
         setContent {
             // Activity 销毁时回收共享地图引擎（屏间切换不销毁，见 MapHolder）
             androidx.compose.runtime.DisposableEffect(Unit) {
@@ -286,7 +289,24 @@ class MainActivity : ComponentActivity() {
                 }
                 var cruising by remember { mutableStateOf(false) }
                 var planFromCruise by remember { mutableStateOf(false) }
+                val debugGarageScope = androidx.compose.runtime.rememberCoroutineScope()
+                androidx.compose.runtime.LaunchedEffect(pendingDebugIntent.value) {
+                    DebugGarageNavigation.consume(
+                        context = appContext,
+                        intent = pendingDebugIntent.value,
+                        scope = debugGarageScope,
+                        onStarted = { dest, name, id ->
+                            navigating = true
+                            cruising = false
+                            navigateDest = dest
+                            navigateDestName = name
+                            navigatePathId = id
+                            navigateWaypoints = emptyList()
+                        },
+                    )
+                }
                 fun exitDriving() {
+                    com.amapilot.navigation.DebugIndoorFixProvider.stop()
                     if (navigating) {
                         if (planFromCruise) cruising = true
                         navigating = false

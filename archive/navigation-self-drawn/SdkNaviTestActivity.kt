@@ -497,7 +497,10 @@ private fun BoxScope.OurOverlays() {
         modifier = Modifier
             .align(Alignment.TopCenter)
             .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(
+                horizontal = PhoneNavigationLayout.overlayHorizontalPadding,
+                vertical = PhoneNavigationLayout.overlayVerticalPadding
+            )
             .fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -568,8 +571,7 @@ private fun BoxScope.OurOverlays() {
         limitKmh = 60,
         modifier = Modifier
             .align(Alignment.BottomStart)
-            .navigationBarsPadding()
-            .padding(start = 16.dp, bottom = 92.dp)
+            .phoneSpeedRingPlacement()
     )
     // 右下相机 FAB：三态循环接 SDK（setNaviMode / displayOverview / recoverLockMode）
     GmFab(
@@ -585,8 +587,7 @@ private fun BoxScope.OurOverlays() {
         },
         modifier = Modifier
             .align(Alignment.BottomEnd)
-            .navigationBarsPadding()
-            .padding(end = 16.dp, bottom = 92.dp)
+            .phoneCameraButtonPlacement()
     )
     // 底部路程卡（PhoneDrivingScreen.BottomBar 移植：上拉展开 + 取消导航/换路双侧钮）
     TestBottomBar(activity = activity, navi = navi)

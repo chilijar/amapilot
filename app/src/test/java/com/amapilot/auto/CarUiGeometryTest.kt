@@ -377,10 +377,18 @@ class CarUiGeometryTest {
         assertFalse(m.hostCardColumn)
         assertEquals(m.right - g.EDGE_MARGIN, turnRight)
         assertTrue(turnRight <= 600)
-        assertTrue(g.speedBadgeX(m) < g.turnCardX(m))
-        assertTrue(g.speedBadgeFits(m))
+        assertEquals(g.selfRailX(m) - g.SPEED_BADGE_RAIL_GAP - g.SPEED_BADGE_SIZE, g.speedBadgeX(m))
+        assertFalse(g.speedBadgeFits(m))
         assertTrue(g.mapCenterX(m, g.turnCardWidth(m) + g.EDGE_MARGIN) < g.turnCardX(m))
         assertTrue(m.scaledBy(0.75f).rightHandDrive)
+    }
+
+    @Test
+    fun speedBadgeRemainsLeftOfRightChipsWithRightHandDriveHostCard() {
+        val m = CarScreenMetrics.of(800, 400, 344, 24, 776, 388, rightHandDrive = true)
+        assertEquals(660, g.speedBadgeX(m))
+        assertEquals(g.selfRailX(m), g.speedBadgeX(m) + g.SPEED_BADGE_SIZE + g.SPEED_BADGE_RAIL_GAP)
+        assertTrue(g.speedBadgeFits(m))
     }
 
     @Test
@@ -752,5 +760,16 @@ class CarUiGeometryTest {
     fun scaledByOneIsIdentity() {
         val base = CarScreenMetrics.of(800, 400, 22, 34, 464, 376)
         assertEquals(base, base.scaledBy(1f))
+    }
+
+    @Test
+    fun sdkAnchorCentersInUltrawideMediaMapPane() {
+        val m = CarScreenMetrics.of(1816, 509, 424, 88, 1104, 497)
+        assertEquals(558, g.sdkAnchorX(m, 412))
+        val narrow = CarScreenMetrics.of(1280, 480, 424, 88, 650, 468)
+        assertTrue(g.sdkAnchorX(narrow, 412) > 424)
+        assertTrue(g.sdkAnchorX(m, 412) < g.mapCenterX(m, 412))
+        val full = CarScreenMetrics.of(1816, 509, 424, 88, 1792, 497)
+        assertEquals(g.mapCenterX(full, 412), g.sdkAnchorX(full, 412))
     }
 }

@@ -50,8 +50,8 @@ fun indoorFloors(info: IndoorBuildingInfo): List<Pair<Int, String>> {
  * 中的值，地下层为负索引）。
  *
  * [AMap.setIndoorBuildingInfo] 需要完整 info（poiid + 楼层表 + 目标层），
- * 直接回传 SDK 持有的实例可能不触发重渲染——这里构造副本。返回切换后的
- * info 供 UI 立即更新选中态（SDK 不保证反向回调）。
+ * SDK 11.3.300 内部强转其运行时子类，必须保留实际类型及建筑元数据。
+ * 返回切换后的 info 供 UI 更新选中态（SDK 不保证反向回调）。
  */
 fun AMap.selectIndoorFloor(
     info: IndoorBuildingInfo,
@@ -65,10 +65,19 @@ fun AMap.selectIndoorFloor(
         "select floorIndex=$floorIndex pos=$pos indexes=${indexes.contentToString()}"
     )
     if (pos < 0) return null
-    val copy = IndoorBuildingInfo().apply {
-        poiid = info.poiid
-        floor_indexs = indexes
-        floor_names = names
+    val copy = runCatching {
+        val target = info.javaClass.getDeclaredConstructor().newInstance()
+        info.javaClass.fields.forEach { field ->
+            if (!java.lang.reflect.Modifier.isStatic(field.modifiers) &&
+                !java.lang.reflect.Modifier.isFinal(field.modifiers)) {
+                field.set(target, field.get(info))
+            }
+        }
+        target
+    }.getOrElse {
+        android.util.Log.w("IndoorMap", "cannot copy SDK building type=${info.javaClass.name}", it)
+        return null
+    }.apply {
         activeFloorIndex = floorIndex
         activeFloorName = names[pos]
     }

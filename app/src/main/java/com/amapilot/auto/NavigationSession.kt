@@ -41,6 +41,7 @@ class NavigationSession : Session() {
             override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
                 android.util.Log.i("CarAppService", "session lifecycle ON_START -> carConnected=true")
                 CarMapControl.carConnected.value = true
+                com.amapilot.navigation.IndoorLocationProvider.start(carContext)
                 // 车机 GPS/车速中继：接口不可用（宿主老/车型未回传）只记日志，
                 // 消费端原样回落手机系统 GPS（启动保护）
                 runCatching { CarSensorRelay.start(carContext) }
@@ -52,6 +53,7 @@ class NavigationSession : Session() {
                 CarMapControl.carConnected.value = false
                 // 停中继清流 = 全端即时回落手机 GPS（运行保护：断开不残留旧车 fix）
                 CarSensorRelay.stop()
+                com.amapilot.navigation.IndoorLocationProvider.stop()
             }
 
             override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) {
@@ -59,6 +61,7 @@ class NavigationSession : Session() {
                 CarMapControl.carConnected.value = false
                 CarMapControl.carDarkMode.value = null
                 CarSensorRelay.stop()
+                com.amapilot.navigation.IndoorLocationProvider.stop()
             }
         })
         if (!NaviSession.isActive && !CruiseSession.isActive && !autoCruiseStarted) {

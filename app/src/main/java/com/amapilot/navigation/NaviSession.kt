@@ -49,6 +49,12 @@ data class NaviState(
     /** 当前转向剩余秒数（引擎按车速估算；0=未知，回退米数阈值）；[GuidanceController] 接近播报用。 */
     val stepRemainSeconds: Int = 0,
     val currentRoad: String = "",
+    /** 当前导航 link 道路归属类型（AMap: 0 公共、1 内部、2 私有、3/4 停车场）。 */
+    val currentRoadOwnershipType: Int = -1,
+    /** 当前导航 link 道路等级（AMap 5 = 县乡村内部道路）。 */
+    val currentRoadClass: Int = -1,
+    /** 当前 link 属于停车场道路（ownershipType 3/4）。供室内地图切换消费。 */
+    val onParkingRoad: Boolean = false,
     val speedKmh: Int = 0,
     val limitKmh: Int = 0,
     /** 停车态（[StandstillGate] 判定）：速度已归零，显示层冻结车位（fix 游走死区）；
@@ -226,6 +232,17 @@ object NaviSession {
     }
     private val recalcTimeout = Runnable { setRecalculating(false) }
 
+    /** 调试用限速跟随标志，仅模拟导航期间有效。 */
+    private var emulatorFollowsLimit = false
+
+    /** 设置模拟导航跟随已上报的电子眼限速；没有数据时使用 20km/h。 */
+    internal fun setEmulatorLimitFollow(enabled: Boolean) {
+        emulatorFollowsLimit = enabled
+        if (isActive && emulatorNavi) {
+            appContext?.let { ctx -> navi?.let { startEmuSpeedPoll(ctx, it) } }
+        }
+    }
+
     /** 导航类型（EMULATOR / GPS）。 */
     private var emulatorNavi = false
     private var arrivalJob: kotlinx.coroutines.Job? = null
@@ -242,7 +259,8 @@ object NaviSession {
      *   仍 ~9km/h），真正停车用暂停旋钮；
      * - `Settings.Global amapilot_emu_pause`：1 = [AMapNavi.pauseNavi] 真正停车
      *   （转角观察：路口前归零后静止截图），0 = [AMapNavi.resumeNavi]。
-     * （2026-12 转角圆滑验证）。[stop] 摘除轮询。
+     * （2026-12 转角圆滑验证）。Debug 入口启用限速跟随后，速度改由
+     * 当前引擎电子眼限速驱动，暂无限速数据时用 20km/h。 [stop] 摘除轮询。
      */
     private fun startEmuSpeedPoll(context: Context, navi: AMapNavi) {
         stopEmuSpeedPoll()
@@ -251,17 +269,36 @@ object NaviSession {
         val r = object : Runnable {
             override fun run() {
                 val cr = context.contentResolver
-                val kmh = runCatching {
+                val followsLimit = emulatorFollowsLimit
+                val configuredKmh = runCatching {
                     android.provider.Settings.Global.getInt(cr, "amapilot_emu_speed", -1)
                 }.getOrDefault(-1)
+                val routeLimit = _state.value.limitKmh
+                val kmh = if (followsLimit) {
+                    if (routeLimit > 0) routeLimit.coerceIn(10, 120) else 20
+                } else configuredKmh
                 if (kmh != appliedSpeed) {
-                    if (kmh in 0..120) {
+                    if (followsLimit) {
+                        val target = kmh.coerceIn(10, 120)
+                        appliedSpeed = target
+                        runCatching { navi.setEmulatorNaviSpeed(target) }
+                            .onFailure {
+                                android.util.Log.w("NaviSession", "setEmulatorNaviSpeed($target) failed", it)
+                            }
+                        android.util.Log.i(
+                            "NaviSession",
+                            "emulator speed -> $target (route limit=$routeLimit)"
+                        )
+                    } else if (kmh in 0..120) {
                         appliedSpeed = kmh
                         runCatching { navi.setEmulatorNaviSpeed(kmh) }
                             .onFailure {
                                 android.util.Log.w("NaviSession", "setEmulatorNaviSpeed($kmh) failed", it)
                             }
-                        android.util.Log.i("NaviSession", "emulator speed -> $kmh")
+                        android.util.Log.i(
+                            "NaviSession",
+                            "emulator speed -> $kmh"
+                        )
                     } else if (appliedSpeed != Int.MIN_VALUE) {
                         // 覆盖被取消（删除设置）：恢复引擎默认 ~60km/h
                         appliedSpeed = kmh
@@ -775,6 +812,7 @@ object NaviSession {
         arrivalJob?.cancel()
         arrivalJob = null
         stopEmuSpeedPoll()
+        emulatorFollowsLimit = false
         listener?.let { navi?.removeAMapNaviListener(it) }
         listener = null
         navi?.let { n ->
@@ -916,6 +954,7 @@ object NaviSession {
                             "but linksAhead=$linksAhead — count heuristic would misguide"
                     )
                 }
+                val currentLink = currentLink(info)
                 val speed = DrivingSpeed.display(standstillGate, DrivingSpeed.wheelKmh,
                     info.currentSpeed.toFloat(), _location.value?.coord)
                 _state.value = _state.value.copy(
@@ -932,6 +971,9 @@ object NaviSession {
                     stepIndex = info.curStep,
                     stepRemainSeconds = info.curStepRetainTime,
                     currentRoad = info.currentRoadName.orEmpty(),
+                    currentRoadOwnershipType = currentLink?.ownershipType ?: -1,
+                    currentRoadClass = currentLink?.roadClass ?: -1,
+                    onParkingRoad = currentLink?.ownershipType in 3..4,
                     speedKmh = speed.kmh,
                     standstill = speed.standstill,
                     // 停止线提前量随当前机动（路口）切换
