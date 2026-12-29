@@ -1,12 +1,19 @@
 package com.amapilot.navigation.sdk
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.view.View
 import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.amap.api.navi.AMapNaviView
 import com.amap.api.navi.AMapNaviViewOptions
+import com.amap.api.navi.AmapPageType
 import com.amap.api.navi.enums.AMapNaviViewShowMode
 import com.amap.api.navi.model.RouteOverlayOptions
 import com.amapilot.auto.CarMapControl
@@ -25,11 +32,43 @@ internal class PhoneSdkNaviView(
     private var resumed = false
 
     init {
-        view.onCreate(null)
+        val activity = context.findActivity()
+            ?: error("PhoneSdkNaviView requires an Activity-backed context")
+        view.onCreate(null, activity, AmapPageType.NAVI)
+        // AMapNaviView.onCreate may reset the host window's system-bar policy.
+        // Reapply the app-wide edge-to-edge contract after SDK initialization.
+        (activity as? ComponentActivity)?.enableEdgeToEdge()
+        applyTransparentSystemBars(activity)
         view.setOnMapLoadedListener {
+            android.util.Log.i("PhoneSdkNaviView", "AMapNaviView map loaded")
             view.map.showIndoorMap(true)
         }
+        com.amapilot.auto.forceSurfaceBelow(view)
+        if (com.amapilot.auto.CarRouteStarter.isEmulatorDevice()) {
+            com.amapilot.auto.forceContinuousRender(view)
+        }
         parent.addView(view, 0, FrameLayout.LayoutParams(-1, -1))
+        // The SDK applies status/navigation-bar insets as content padding even though
+        // the host is already edge-to-edge. Keep the map canvas behind both system bars.
+        view.setFitsSystemWindows(false)
+        ViewCompat.setOnApplyWindowInsetsListener(view) { target, _ ->
+            target.setPadding(0, 0, 0, 0)
+            WindowInsetsCompat.CONSUMED
+        }
+        view.setPadding(0, 0, 0, 0)
+        ViewCompat.requestApplyInsets(view)
+        android.util.Log.i("PhoneSdkNaviView", "AMapNaviView initialized with Activity/NAVI")
+    }
+
+    /** Restores the activity edge-to-edge contract after the SDK creates its internal view tree. */
+    private fun applyTransparentSystemBars(activity: Activity) {
+        WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+        activity.window.statusBarColor = Color.TRANSPARENT
+        activity.window.navigationBarColor = Color.TRANSPARENT
+        WindowInsetsControllerCompat(activity.window, view).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
     }
 
     /** Applies the SDK camera mode used by the phone camera button. */
@@ -114,3 +153,10 @@ internal class PhoneSdkNaviView(
 
 /** Camera modes exposed by the phone navigation chrome. */
 internal enum class PhoneCameraMode { FOLLOW, NORTH, OVERVIEW }
+
+/** Finds the owning Activity through the wrappers used by Compose AndroidView. */
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

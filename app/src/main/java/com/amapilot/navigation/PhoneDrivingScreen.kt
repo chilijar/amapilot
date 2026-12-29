@@ -743,34 +743,37 @@ private fun PhoneSdkNavigationScreen(
     var previewIndex by remember { mutableStateOf<Int?>(null) }
     val preview = previewIndex?.let(steps::getOrNull)
 
-    AndroidView(
-        modifier = Modifier.fillMaxSize(),
-        factory = { ctx ->
-            FrameLayout(ctx).also { host ->
-                viewHost = PhoneSdkNaviView(ctx, host).also {
-                    it.setCameraMode(cameraMode)
-                    it.resume()
-                }
-            }
-        },
-        update = { viewHost?.view?.let { view ->
-            val type = if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
-                else com.amap.api.maps.AMap.MAP_TYPE_NAVI
-            view.map.mapType = type
-        } },
-    )
-    DisposableEffect(lifecycleOwner, viewHost) {
+    DisposableEffect(context, lifecycleOwner) {
+        val activity = context.findActivityForNavi()
+            ?: error("PhoneSdkNavigationScreen requires an Activity context")
+        val root = activity.findViewById<FrameLayout>(android.R.id.content)
+            ?: error("Activity content root is not a FrameLayout")
+        val host = FrameLayout(activity).apply {
+            id = android.view.View.generateViewId()
+            layoutParams = FrameLayout.LayoutParams(-1, -1)
+        }
+        root.addView(host, 0)
+        val sdkView = PhoneSdkNaviView(activity, host).also { it.setCameraMode(cameraMode) }
+        viewHost = sdkView
+        sdkView.view.map.mapType = if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
+            else com.amap.api.maps.AMap.MAP_TYPE_NAVI
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> viewHost?.resume()
-                Lifecycle.Event.ON_PAUSE -> viewHost?.pause()
+                Lifecycle.Event.ON_RESUME -> sdkView.resume()
+                Lifecycle.Event.ON_PAUSE -> sdkView.pause()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            sdkView.resume()
+        } else {
+            sdkView.pause()
+        }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            viewHost?.release()
+            sdkView.release()
+            root.removeView(host)
             viewHost = null
         }
     }
@@ -814,6 +817,7 @@ private fun PhoneSdkNavigationScreen(
                 expanded = panelExpanded,
                 onExpandedChange = { panelExpanded = it },
                 onOpenSteps = { panelExpanded = false; showSteps = true },
+                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
         if (showSteps) {
@@ -1791,4 +1795,10 @@ private fun PreviewBar(
             }
         }
     }
+}
+
+private tailrec fun android.content.Context.findActivityForNavi(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivityForNavi()
+    else -> null
 }

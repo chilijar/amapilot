@@ -79,7 +79,7 @@ internal object IndoorLocationProvider {
             lastStatus = status
             Log.i(TAG, status)
         }
-        if (!valid || location == null) {
+        if (!valid) {
             clear()
             return
         }
