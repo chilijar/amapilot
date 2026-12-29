@@ -7,6 +7,21 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.31.1] - 2026-12-30
+
+### Changed
+
+- Phone navigation now renders its map, route, vehicle marker, and camera through
+  the embedded AMap navigation view while keeping route planning and guidance in
+  the app's existing navigation session. The route summary and route actions are
+  available from the bottom pull-up panel.
+
+### Fixed
+
+- Phone navigation now preserves edge-to-edge map rendering behind the status
+  and navigation bars after the AMap navigation view is initialized. The custom
+  turn card remains inset below the status bar.
+
 ## [0.31.0] - 2026-12-28
 
 ### Added
