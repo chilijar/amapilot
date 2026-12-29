@@ -137,8 +137,70 @@ app/src/main/java/com/amapilot/
   停车场 link/位置流断供 → 切自研 MapView（MapHolder 室内全链路已验）渲染平面图 →
   出库切回 navi view）。**坐标探针技巧**：拿 POI 真实坐标 = 浏览态 app 搜 POI →
   点结果 → 设为目的地 → logcat `-s AmapilotPoi` 的 `planRoute to=(lat,lng)`。
-  另：EMULATOR 怪癖——onLocationChange 的 speed 把 setEmulatorNaviSpeed 的 km/h
-  值当 m/s 报（×3.6 后显示 162 km/h），真机 GPS 正常。旧入口 `AmapNaviPage.showRouteActivity` + `AmapNaviParams` +
+  另：EMULATOR 模式 onLocationChange 的 speed 字段**直接携带 setEmulatorNaviSpeed
+  的 km/h 值**（stepRemain 递减实测车按配置速度移动；曾误判「引擎当 m/s 报」——
+  162 km/h 是实验代码 ×3.6 的显示侧错误，已修正勿回退）；真机 GPS 才是 m/s。**⑬ SDK 底图上车机 VD/DHU
+  （2026-12-29 四分辨率实证，补丁 `app/src/debug/patches/sdknavi-car-dhu-experiment.patch`
+  + `amapilot_car_sdknavi` 门控 8 档）**：①渲染可行——底图/3D 楼/路线蓝线（实线+路况
+  彩色段）/已走灰线/大转向箭头/红绿灯 marker 全渲染；800x480/1920x1080/720x1280/
+  1080x1920 四分辨率满铺、无 GL 裁切、车锚点 65~73% 高度比例保持。②**setCarOverlayVisible
+  (false) 在车机 VD 上把车标整层杀掉（默认白盘/自绘位图同死）——推翻手机端结论
+  「车标本体不受影响」**（gate 5/6 二分链定案）；产品配方 = 车机路径**不调它** +
+  `setCarBitmap` 自绘纸飞机 + fourCorners 透明位图（gate=8 实证：纸飞机干净无白盘
+  无光晕）。③SDK 默认 `lockZoom=18` 且 `autoZoom=false`（导航相机锁死 18 不随速度，
+  45km/h 过近约 2 档）→ `setLockZoom(16)` 实证生效。④`setCustomScreenDensity` 对
+  navi 视图字号效果弱（1.2/1.5/1.8 三档 ≈16→20px 弱梯度，非 MapView 同款线性）。
+  ⑤右缘路况进度条（TrafficProgressBar）裁剪不稳 → 正主 = **`options
+  .setTrafficBarEnabled(false)`**（终版帧实证移除）；**勿用 `view.setTrafficLine(false)`**
+  ——它关的是底图道路路况色带（误诊实证，底图路况应保留）。⑥**SDK 车道条（机动处
+  车道气泡/DriveWayView）= `options.setLaneInfoShow(false)`**（实证：气泡移除且
+  showLaneInfo/hideLaneInfo 数据回调**不受影响**照常喂自绘 LaneRow——车道显示只留
+  方向卡内自绘行的产品要求达成）；自绘车道行随 rec 语义正确渲染（双蓝高亮+分隔线）。
+  待裁残留件：红绿灯三 dot pill（`view.setTrafficLightsVisible(false)`/
+  `setShowTrafficLightView(false)` 已定位未验证）、拥堵红气泡（随拥堵段自现自隐）。
+  ⑦卡片栈全链预览通过：SDK 监听器合成 NaviState →
+  CarMapOverlay 三卡（方向/路程/车速环）+车道流实时刷新，停止线口径/ETA/距离
+  梯级全部自洽（与 NaviSession 真数据同源同径）。⑧**SDK 视图无 AA 分屏可见区感知**
+  （媒体副屏盖右半时车位锚点在被盖区、地图不避让）——真迁移的产品级 gap，需查
+  view padding/锚点方案。⑨EMULATOR 引擎位置流慢热：startNavi 后首位置可延迟
+  ~1min（期间相机冻在引擎默认位、onNaviInfoUpdate 零回调）——判读需等 loc 流。
+  ⑩弱模拟器容量边界：1333x666 GL 缓冲（1/0.6 布局补偿）即触发 AA 宿主 FATAL；
+  HD+320dpi（Compose 2× dp）触发 app ANR；长会话后模拟器 wedge（SystemUI ANR
+  循环/goldfish-ril segv/adb emu kill 被 guest 无视——须 WSL 侧 kill qemu 进程；
+  pgrep 自匹配坑用 `qemu-system-x86[_]64` 括号写法）。⑪DHU 无关但同轮踩坑：
+  -no-window 模拟器 `adb screencap` 恒黑（虚拟显示无 GL 消费端）→ 手机侧视觉
+  判读只能 uiautomator dump 文本，且 dump 失败会**返回陈旧文件**（先 rm 再 dump）。
+  ⑫**实验架构红线（2026-12-29 用户定稿，勿再犯）**：debug 实验不允许另起平行导航
+  管线（presentation 直调 calculateDriveRoute/startNavi + 接管 CarMapControl 回调）
+  绕开 CarRouteStarter/NaviSession——模板层全失明（顶栏形态/宿主行程卡/navManager
+  sync 全要打旁路补丁），且 dismiss 无条件还原注入会清空 release 注册的回调
+  （路程卡按钮死亡实例）。正确接线（本轮实证通过）：宿主行程卡喂实验快照
+  （NavigationScreen.tripCardState 单源：presentation.sdkNaviSnapshot() ?:
+  NaviSession 真流）、宿主 ✕ = onStopNavigation 实验分支停引擎、ticker navi OR
+  实验态（navigationStarted 随之点亮宿主 ✕ + 行程卡 5s 快照刷新 + 停 →
+  navigationEnded）、顶栏导航形态 OR 实验态、自绘整卡回归 hostTripCard=false 纯
+  兜底。debug 允许的通道仅限：配置旋钮、模拟 GPS、EMULATOR 移动、渲染层替换
+  开关；下一轮重构方向 = gate 收敛为纯渲染层替换（MapView ↔ AMapNaviView），
+  导航会话/算路/模板全走 release 逻辑。⑬相机三态上 VD（三转换全链日志实证）：
+  FOLLOW→NORTH = setNaviMode(NORTH_UP)+recoverLockMode；NORTH→OVERVIEW 门控在
+  cycleCameraMode 的 NaviSession.isActive（实验态须 OR 旁路否则全览进不去——
+  「全览失效」根因）；OVERVIEW→FOLLOW = setNaviMode(CAR_UP)+recoverLockMode。
+  **SDK 全览是暂时态**：displayOverview() 后约 1min 引擎自动回锁（isRouteOverviewNow
+  自翻 false），非自绘版粘性 toggle；产品要么接受自动回锁、要么全览态周期重发
+  displayOverview。⑭SDK autozoom 语义（高速窗 184 CAR_UP 样本、零交互污染）：
+  **按道路等级分曲线**——城市 90km/h→zoom 17.4（拉近）vs 高速 90km/h→13.4
+  （拉远），与自研 AutoZoom（纯速度档位+高速下探）设计相反；高速直行（icon=14
+  全程无机动）基线 13.4 稳 + 周期性缓浮 14.3~15.3（30~94s 周期、tilt 同步
+  27.5→38.6），浮升与 link 边界相关性弱（5 段只 2 段对上）= 道路上下文驱动的
+  相机「呼吸」；**无「直行路口不缩放」粒度 API**（AMapNaviViewOptions 全 38
+  setter + AMapNaviView + NaviSetting 已全扫：仅 setAutoChangeZoom 总开关 /
+  setAutoZoomRange 区间钳 / setZoom / setLockZoom；ZoomInIntersectionView 是
+  路口放大图位图控件、非相机缩放）。抑制杠杆 = setAutoZoomRange 收窄（如
+  12.7~14.0 钳尖峰保基线）或 setAutoChangeZoom(false)+setLockZoom 全冻结。
+  ⑮EMULATOR 高速稳定性：恒速 90 无切换跑穿三元桥→T3 ~20km 全程不冻（速度切换
+  疑似城市路线冻结诱因，长途回归用恒速）；info 流慢热实测可达 ~4min（期间卡片
+  零值，勿误判接线失败；loc 流通常先到）。
+  旧入口 `AmapNaviPage.showRouteActivity` + `AmapNaviParams` +
   `setNeedCalculateRouteWhenPresent(false)` 仍有效（备用 `NavigationLauncher`）；
   其 `INaviInfoCallback.getCustomNaviView/getCustomNaviBottomView` 注入的是 SDK
   布局里的三个 FrameLayout 容器（实测曾不显示，未复验）。巡航可复用同构：

@@ -1,0 +1,897 @@
+diff --git a/app/src/main/java/com/amapilot/auto/CarMapDisplay.kt b/app/src/main/java/com/amapilot/auto/CarMapDisplay.kt
+index 8d9e74b..0fb7230 100644
+--- a/app/src/main/java/com/amapilot/auto/CarMapDisplay.kt
++++ b/app/src/main/java/com/amapilot/auto/CarMapDisplay.kt
+@@ -33,6 +33,7 @@ import com.amapilot.navigation.AutoZoom
+ import com.amapilot.navigation.RouteEdge
+ import com.amapilot.navigation.RouteRoad
+ import com.amapilot.navigation.NaviSession
++import com.amapilot.navigation.NaviState
+ import com.amapilot.navigation.RouteSmoothing
+ import com.amapilot.navigation.USER_CAM_IDLE_MS
+ import kotlinx.coroutines.CoroutineScope
+@@ -431,7 +432,10 @@ object CarMapControl {
+         }
+         val next = when (cameraMode.value) {
+             CameraMode.FOLLOW -> CameraMode.NORTH
+-            CameraMode.NORTH -> if (NaviSession.isActive) CameraMode.OVERVIEW else CameraMode.FOLLOW
++            // 实验管线 OR：模拟导航同样是导航（全览态可进；巡航仍只循环跟随/北向上）
++            CameraMode.NORTH -> if (NaviSession.isActive ||
++                presentation?.sdkNaviExperimentActive() == true
++            ) CameraMode.OVERVIEW else CameraMode.FOLLOW
+             CameraMode.OVERVIEW -> CameraMode.FOLLOW
+         }
+         android.util.Log.i("CarMapDisplay", "camera mode -> $next")
+@@ -662,6 +666,21 @@ object CarMapControl {
+ 
+     /** 完整路线视图（切换式）：全览中再按 = 返回导航视角。 */
+     fun showOverview() {
++        // 实验管线（SDK 视图）：NaviSession 门控不适用（模拟导航不经 NaviSession）
++        if (presentation?.isSdkNaviExperiment() == true) {
++            if (overviewActive.value) {
++                Log.i(TAG, "CarMapControl.showOverview(sdk) -> toggle back")
++                recenter()
++                return
++            }
++            Log.i(TAG, "CarMapControl.showOverview(sdk)")
++            presentation?.showOverview()
++            overviewActive.value = true
++            followPaused.value = true
++            overviewPanned.value = false
++            cameraMode.value = CameraMode.OVERVIEW
++            return
++        }
+         if (!NaviSession.isActive || NaviSession.routePoints.value.orEmpty().size < 2) return
+         if (overviewActive.value) {
+             Log.i(TAG, "CarMapControl.showOverview -> toggle back to navi view")
+@@ -688,7 +707,11 @@ object CarMapControl {
+         followPaused.value = false
+         overviewPanned.value = false
+         cameraMode.value = CameraMode.NORTH
+-        if (relocate) presentation?.recenterToLast(northUp = true)
++        // 实验管线：SDK 视图无 ticker 平滑通道（MapView 靠下一拍渐转，SDK 撞 aMap=null
++        // 空转）——无条件直发 setNaviMode/recoverLockMode
++        if (relocate || presentation?.isSdkNaviExperiment() == true) {
++            presentation?.recenterToLast(northUp = true)
++        }
+     }
+ 
+     /** 全览态回标准取景：重新按剩余路线取景（OVERVIEW 拖偏后 toggle 回正；
+@@ -927,6 +950,102 @@ class CarMapDisplay(private val context: Context) {
+ 
+ private const val TAG = "CarMapDisplay"
+ 
++// ══════════ 临时实验块（验证后整体回退，勿提交） ══════════
++// amapilot_car_sdknavi：0=MapView 管线（默认）；1=AMapNaviView 原始渲染（无密度/缩放
++// 补偿）；2=SDK 默认 UI 全量基线；3=+1/SCALE 布局+SCALE 缩放（弱模拟器负载陷阱已证）；
++// 4=原尺寸布局+setCustomScreenDensity（密度旋钮 amapilot_sdknavi_density）；
++// 5=全套裁剪但**默认车标**（车标缺失二分：setCarBitmap vs 其它裁剪）；
++// 6=同 5 再保留 carOverlay 层（二分 setCarOverlayVisible）；
++// 7=裁剪+默认车标关+自绘 addMarker 车标（产品兜底路径验证）。
++// 目的：SDK 底图（AMapNaviView）在车机 VirtualDisplay/DHU 高低分辨率×横竖屏的渲染验证。
++object SdkNaviCarGate {
++    /** AMapNaviView.onCreate(Bundle, Activity, AmapPageType) 需要 Activity 宿主（MainActivity 注入）。 */
++    @Volatile var hostActivity: android.app.Activity? = null
++
++    fun read(context: Context): Int = runCatching {
++        android.provider.Settings.Global.getInt(context.contentResolver, "amapilot_car_sdknavi", 0)
++    }.getOrDefault(0)
++}
++
++/** 实验路线（与 SdkNaviTestActivity 同一对起终点：王府井路口 → apm）。
++ *  终点可经 Settings.Global amapilot_sdknavi_to_lat/to_lng 覆盖（长途/高速测试）。 */
++private const val SDKNAVI_FROM_LAT = 39.90923
++private const val SDKNAVI_FROM_LNG = 116.397428
++private const val SDKNAVI_TO_LAT = 39.9105
++private const val SDKNAVI_TO_LNG = 116.4112
++
++/** 实验终点读取：设置覆盖 > 常量默认。 */
++private fun sdkNaviTo(context: Context): Pair<Double, Double> = runCatching {
++    val lat = android.provider.Settings.Global.getFloat(
++        context.contentResolver, "amapilot_sdknavi_to_lat", SDKNAVI_TO_LAT.toFloat()
++    ).toDouble()
++    val lng = android.provider.Settings.Global.getFloat(
++        context.contentResolver, "amapilot_sdknavi_to_lng", SDKNAVI_TO_LNG.toFloat()
++    ).toDouble()
++    lat to lng
++}.getOrDefault(SDKNAVI_TO_LAT to SDKNAVI_TO_LNG)
++
++/** 实验起点读取（设置覆盖 > 常量默认；高速段测试可直接把起点放到高速入口）。 */
++private fun sdkNaviFrom(context: Context): Pair<Double, Double> = runCatching {
++    val lat = android.provider.Settings.Global.getFloat(
++        context.contentResolver, "amapilot_sdknavi_from_lat", SDKNAVI_FROM_LAT.toFloat()
++    ).toDouble()
++    val lng = android.provider.Settings.Global.getFloat(
++        context.contentResolver, "amapilot_sdknavi_from_lng", SDKNAVI_FROM_LNG.toFloat()
++    ).toDouble()
++    lat to lng
++}.getOrDefault(SDKNAVI_FROM_LAT to SDKNAVI_FROM_LNG)
++
++/** 官方 Material navigation 纸飞机路径（24x24 viewport，0° 指北）。 */
++private const val SDKNAVI_ARROW_PATH = "M12,2L4.5,20.29l0.71,0.71L12,18l6.79,3 0.71,-0.71z"
++
++/** 自绘纸飞机车标（setCarBitmap 用；与 NavigationIcons.arrowDescriptor 同画法）。
++ *  [overridePx] 旋钮（amapilot_sdknavi_carpx）：0 = 按上下文密度（VD 160 = 52px）。 */
++private fun sdkNaviCarBitmap(context: Context, overridePx: Int = 0): android.graphics.Bitmap {
++    val density = context.resources.displayMetrics.density
++    val size = if (overridePx > 0) overridePx else (52 * density).toInt().coerceAtLeast(52)
++    val bitmap = android.graphics.Bitmap.createBitmap(
++        size, size, android.graphics.Bitmap.Config.ARGB_8888
++    )
++    val canvas = android.graphics.Canvas(bitmap)
++    val path = androidx.core.graphics.PathParser.createPathFromPathData(SDKNAVI_ARROW_PATH)
++    val scale = size * 0.88f / 19f
++    path.transform(
++        android.graphics.Matrix().apply {
++            setScale(scale, scale)
++            postTranslate(size / 2f - 12f * scale, size / 2f - 11.5f * scale)
++        }
++    )
++    val blue = android.graphics.Color.rgb(0x1A, 0x73, 0xE8)
++    val whiteStroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
++        color = android.graphics.Color.WHITE
++        style = android.graphics.Paint.Style.STROKE
++        strokeWidth = size * 0.05f
++        strokeJoin = android.graphics.Paint.Join.ROUND
++    }
++    val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = blue }
++    canvas.drawPath(path, fill)
++    canvas.drawPath(path, whiteStroke)
++    return bitmap
++}
++
++/** 透明纹理块（路线鱼骨/方位字标/电子眼标记替换用）。 */
++private fun sdkNaviTransparentTile(size: Int = 64): android.graphics.Bitmap {
++    val bitmap = android.graphics.Bitmap.createBitmap(
++        size, size, android.graphics.Bitmap.Config.ARGB_8888
++    )
++    bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
++    return bitmap
++}
++
++/** 纯色纹理块（已走段替换：保灰线去鱼骨）。 */
++private fun sdkNaviPlainTile(color: Int): android.graphics.Bitmap {
++    val bitmap = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
++    bitmap.eraseColor(color)
++    return bitmap
++}
++// ══════════ 临时实验块结束 ══════════
++
+ /**
+  * VirtualDisplay 密度：**跟随宿主上报的 [androidx.car.app.SurfaceContainer.getDpi]**
+  * （宿主 chrome 按宿主 dpi 渲染，引擎地名/Compose dp·sp 按 VD 密度渲染，错位 =
+@@ -1060,6 +1179,11 @@ class CarMapPresentation(
+     private var aMap: com.amap.api.maps.AMap? = null
+     private var composeView: androidx.compose.ui.platform.ComposeView? = null
+ 
++    // 临时实验（amapilot_car_sdknavi）：AMapNaviView 替代 MapView 的管线状态
++    private var sdkNaviView: com.amap.api.navi.AMapNaviView? = null
++    private var rootView: android.widget.FrameLayout? = null
++    private var sdkNaviStarted = false
++
+     /** onMapLoaded 前静默相机/手势（初始化期锁竞争会卡车机模板线程）。 */
+     @Volatile
+     private var mapLoaded = false
+@@ -1198,6 +1322,7 @@ class CarMapPresentation(
+         // 先挂空容器：MapView 初始化（引擎 load）是主线程重活，过载时会把宿主回调
+         // 排到 5s 时限外 = ANR。延后挂载（[CarBootPace.mapviewDelayMs]）让回调风暴先过
+         val root = android.widget.FrameLayout(context)
++        rootView = root
+         setContentView(root)
+         CarMapControl.presentation = this
+         CarMapControl.carSessionActive.value = true
+@@ -1219,6 +1344,9 @@ class CarMapPresentation(
+         savedInstanceState: Bundle?,
+         root: android.widget.FrameLayout,
+     ) {
++        // 临时实验：SDK 底图管线（amapilot_car_sdknavi）；失败自动回退 MapView 管线
++        val gate = SdkNaviCarGate.read(context)
++        if (gate != 0 && initSdkNaviView(root, gate)) return
+         val startedAt = SystemClock.elapsedRealtime()
+         val options = com.amap.api.maps.AMapOptions()
+             .logoPosition(com.amap.api.maps.AMapOptions.LOGO_POSITION_BOTTOM_RIGHT)
+@@ -1396,6 +1524,431 @@ class CarMapPresentation(
+             .postDelayed({ attachOverlay() }, CarBootPace.overlayDelayMs(context))
+     }
+ 
++    /**
++     * 临时实验（amapilot_car_sdknavi）：把 [com.amap.api.navi.AMapNaviView] 装进车机
++     * Presentation 替代 MapView。生命周期手动驱动（onCreate/onResume/onPause 对齐
++     * pauseRendering/resumeRendering/dismiss）；算路+EMULATOR 模拟导航直驱引擎，
++     * SDK 自管相机/路线/车标。gate=3 额外套用 MapView 同款密度校准+几何缩放对照。
++     */
++    private fun initSdkNaviView(root: android.widget.FrameLayout, gate: Int): Boolean {
++        val activity = SdkNaviCarGate.hostActivity
++        if (activity == null || activity.isFinishing || activity.isDestroyed) {
++            Log.w(TAG, "sdknavi: host activity missing, fall back to MapView pipeline")
++            return false
++        }
++        ownCarMarkerOn = gate == 7
++        val startedAt = SystemClock.elapsedRealtime()
++        val options = com.amap.api.navi.AMapNaviViewOptions()
++        // gate 5/6 = 二分诊断（默认车标）；gate 7 = 自绘 addMarker 车标兜底；
++        // gate 8 = 产品候选形态：自绘车标 + overlay 保留（VD 实测 overlay 关 = 车标层整体消失）
++        val useCustomCar = gate == 1 || gate == 3 || gate == 4 || gate == 8
++        // 缩放实验：amapilot_sdknavi_autozoom（0=关：lockZoom 锁级；1=开：SDK 速度自适应
++        // 缩放 setAutoChangeZoom(true)+setAutoZoomRange(12.7,19)——此前漏扫的 options 开关）
++        val autoZoomOn = runCatching {
++            android.provider.Settings.Global.getInt(
++                context.contentResolver, "amapilot_sdknavi_autozoom", 0
++            )
++        }.getOrDefault(0) == 1
++        if (autoZoomOn) {
++            options.setAutoChangeZoom(true)
++            options.setAutoZoomRange(12.7f, 19f)
++            Log.i(TAG, "sdknavi autozoom ON range=12.7..19")
++        }
++        if (gate != 2) {
++            options.setLayoutVisible(false)
++            val cameraOn = com.amapilot.settings.Prefs.isVoiceCameraEnabled(context)
++            if (cameraOn) {
++                options.setCameraBubbleShow(true)
++            } else {
++                options.setCameraBubbleShow(false)
++                options.setShowCameraDistance(false)
++                options.setMonitorCameraBitmap(sdkNaviTransparentTile())
++            }
++            if (useCustomCar) {
++                // 旋钮 amapilot_sdknavi_carpx：自绘车标位图尺寸（0 = 按密度，VD160=52px）
++                val carPx = runCatching {
++                    android.provider.Settings.Global.getInt(
++                        context.contentResolver, "amapilot_sdknavi_carpx", 0
++                    )
++                }.getOrDefault(0)
++                options.setCarBitmap(sdkNaviCarBitmap(context, carPx))
++                Log.i(TAG, "sdknavi carBitmap px=${if (carPx > 0) carPx else "density-based"}")
++            }
++            options.setRouteOverlayOptions(com.amap.api.navi.model.RouteOverlayOptions().apply {
++                setOnRouteCameShow(cameraOn)
++                setArrowOnTrafficRoute(sdkNaviTransparentTile())
++                setPassRoute(sdkNaviPlainTile(android.graphics.Color.rgb(0x9F, 0xB3, 0xC4)))
++                setPassFairRoute(sdkNaviPlainTile(android.graphics.Color.rgb(0x9F, 0xB3, 0xC4)))
++                // 转向大箭头：旋钮 amapilot_sdknavi_arrowmode（0=定制宽12+白填充+默认蓝边
++                // ——现行形态；1=同 0 但描边透明；2=SDK 默认箭头（width 0）；3=2D 箭头
++                // （setTurnArrowIs3D(false)，屏幕空间恒定尺寸、不贴路画杆——3D 杆长
++                // 随引擎路线投影位置摆动而伸缩抖动，2D 物理根除））
++                val arrowMode = runCatching {
++                    android.provider.Settings.Global.getInt(
++                        context.contentResolver, "amapilot_sdknavi_arrowmode", 0
++                    )
++                }.getOrDefault(0)
++                if (arrowMode == 3) setTurnArrowIs3D(false)
++                when (arrowMode) {
++                    1 -> {
++                        setTurnArrowWidth(12)
++                        setArrowColor(android.graphics.Color.WHITE)
++                        setArrowSideColor(android.graphics.Color.TRANSPARENT)
++                    }
++                    2 -> setTurnArrowWidth(0)
++                    3 -> {
++                        setTurnArrowWidth(12)
++                        setArrowColor(android.graphics.Color.WHITE)
++                    }
++                    else -> {
++                        setTurnArrowWidth(12)
++                        setArrowColor(android.graphics.Color.WHITE)
++                    }
++                }
++                Log.i(TAG, "sdknavi arrow mode=$arrowMode")
++            })
++            options.setLeaderLineEnabled(0)
++            options.setFourCornersBitmap(sdkNaviTransparentTile(16))
++            // SDK 车道条（地图上机动处的车道气泡/DriveWayView）关闭：车道显示只留
++            // 自绘方向卡 LaneRow（showLaneInfo 数据回调不受此开关影响，照常喂卡）
++            options.setLaneInfoShow(false)
++            // 右缘路况进度条（TrafficProgressBar）：勿用 view.setTrafficLine——
++            // 那关的是底图道路路况色带（误诊实证，底图路况应保留）
++            options.setTrafficBarEnabled(false)
++            options.setRealCrossDisplayShow(false)
++            options.setModeCrossDisplayShow(false)
++            options.setEyrieCrossDisplay(false)
++        }
++        val view = com.amap.api.navi.AMapNaviView(context, options)
++        sdkNaviView = view
++        // 罗盘方位环圈层在 View 上（字标层在 options.fourCorners，两开关都要关）；
++        // gate 6 保留该层（诊断），gate 8 保留（产品配方：VD 上 overlay 关会连车标一起杀）
++        if (gate != 2 && gate != 6 && gate != 8) view.setCarOverlayVisible(false)
++        view.onCreate(null, activity, com.amap.api.navi.AmapPageType.NAVI)
++        // 高德 GLSurfaceView 置顶会盖住 Compose 叠加层；模拟器 VD 冻帧对策同 MapView
++        forceSurfaceBelow(view)
++        if (CarRouteStarter.isEmulatorDevice()) forceContinuousRender(view)
++        // 实测 SDK 默认 lockZoom=18 且 autoZoom=false（导航相机锁死 18 不随速度变，
++        // 45km/h 过近约 1.5~2 档 = 用户「放大倍率」问题正主）→ 旋钮 amapilot_sdknavi_zoom
++        // （0=不设，走 SDK 默认 18；3..20 = setLockZoom）；autozoom 实验开启时让位
++        if (gate != 2 && !autoZoomOn) {
++            val lockZoom = runCatching {
++                android.provider.Settings.Global.getInt(
++                    context.contentResolver, "amapilot_sdknavi_zoom", 16
++                )
++            }.getOrDefault(16)
++            if (lockZoom in 3..20) {
++                runCatching { view.setLockZoom(lockZoom) }
++                Log.i(TAG, "sdknavi lockZoom set=$lockZoom")
++            }
++        }
++        if (gate >= 3) {
++            // 校准路径：GL 引擎创建前下发自定义密度（amapilot_sdknavi_density 可覆盖，
++            // 缺省 = MapView 同款标尺公式）；gate 3 = +1/SCALE 布局+SCALE 缩放，gate 4 = 原始
++            // 布局只调密度（隔离两个变量的效果）
++            val metrics = CarMapControl.metrics.value
++            val viewScale = if (gate == 3 && metrics.width > 0 && metrics.height > 0) {
++                safeMapScale(metrics.width, metrics.height)
++            } else {
++                1f
++            }
++            mapViewScale = viewScale
++            val referenceTextPx = android.util.TypedValue.applyDimension(
++                android.util.TypedValue.COMPLEX_UNIT_SP, 16f, context.resources.displayMetrics,
++            )
++            val densityOverride = runCatching {
++                android.provider.Settings.Global
++                    .getString(context.contentResolver, "amapilot_sdknavi_density")
++                    ?.toFloatOrNull()
++            }.getOrNull()
++            val mapDensity = densityOverride ?: carMapLabelDensity(referenceTextPx, viewScale)
++            view.getMap().setCustomScreenDensity(mapDensity)
++            if (gate == 3 && viewScale != 1f) {
++                view.pivotX = 0f
++                view.pivotY = 0f
++                view.scaleX = viewScale
++                view.scaleY = viewScale
++                root.addView(
++                    view,
++                    android.widget.FrameLayout.LayoutParams(
++                        (metrics.width / viewScale).toInt(),
++                        (metrics.height / viewScale).toInt(),
++                    )
++                )
++            } else {
++                root.addView(view, android.widget.FrameLayout.LayoutParams(-1, -1))
++            }
++            Log.i(
++                TAG, "sdknavi calibrated gate=$gate: ${metrics.width}x${metrics.height} " +
++                    "viewScale=$viewScale density=$mapDensity (override=$densityOverride)"
++            )
++        } else {
++            root.addView(view, android.widget.FrameLayout.LayoutParams(-1, -1))
++        }
++        view.setOnMapLoadedListener {
++            mapLoaded = true
++            Log.i(TAG, "sdknavi map loaded")
++            // 引擎就绪后挂叠加层（同 MapView 路径：错峰 + 幂等兜底）
++            android.os.Handler(android.os.Looper.getMainLooper())
++                .postDelayed({ attachOverlay() }, CarBootPace.overlayDelayMs(context))
++        }
++        // 创建后先挂一次（与引擎加载解耦，防 onMapLoaded 迟到全屏黑卡片）
++        android.os.Handler(android.os.Looper.getMainLooper())
++            .postDelayed({ attachOverlay() }, CarBootPace.overlayDelayMs(context))
++        // 临时实验探针：SDK 自管相机的实际状态（zoom/tilt/bearing/中心 + 锁定档）+
++        // EMULATOR 调速轮询（amapilot_emu_speed，实验管线不走 NaviSession 轮询器）
++        var lastEmuSpeed = 45
++        val probe = android.os.Handler(android.os.Looper.getMainLooper())
++        val probeTask = object : Runnable {
++            override fun run() {
++                runCatching {
++                    val want = android.provider.Settings.Global.getInt(
++                        context.contentResolver, "amapilot_emu_speed", -1
++                    )
++                    if (want > 0 && want != lastEmuSpeed) {
++                        com.amap.api.navi.AMapNavi.getInstance(context.applicationContext)
++                            .setEmulatorNaviSpeed(want)
++                        lastEmuSpeed = want
++                        Log.i(TAG, "sdknavi emu speed -> $want")
++                    }
++                    val cam = view.getMap().cameraPosition
++                    // 车位屏幕投影（车标「应该」在哪 + 投影链路验证）
++                    val carProj = if (lastCarLat != 0.0) {
++                        runCatching {
++                            val p = view.getMap().projection.toScreenLocation(
++                                com.amap.api.maps.model.LatLng(lastCarLat, lastCarLng)
++                            )
++                            " car@(${p.x},${p.y})"
++                        }.getOrDefault("")
++                    } else ""
++                    Log.i(
++                        TAG,
++                        "sdknavi cam: zoom=${cam.zoom} tilt=${cam.tilt} bear=${cam.bearing} " +
++                            "center=(${cam.target.latitude},${cam.target.longitude})$carProj " +
++                            "view=${view.width}x${view.height} mode=${view.naviMode} " +
++                            "overview=${view.isRouteOverviewNow} lockZoom=${view.lockZoom} " +
++                            "autoZoom=${view.isAutoChangeZoom}"
++                    )
++                }.onFailure { Log.w(TAG, "sdknavi cam probe failed", it) }
++                if (sdkNaviView === view) probe.postDelayed(this, 2_000L)
++            }
++        }
++        probe.postDelayed(probeTask, 2_000L)
++        // 渲染暂停态同步（同 MapView 路径：防 phoneForeground 时挂 onResume 空跳）
++        rendering = false
++        if (surfaceAttached && !CarMapControl.phoneForeground) {
++            resumeRendering()
++        } else {
++            runCatching { view.onPause() }
++        }
++        // 路线 + EMULATOR 模拟行驶（与 SdkNaviTestActivity 同一对起终点）
++        val navi = com.amap.api.navi.AMapNavi.getInstance(context.applicationContext)
++        navi.addAMapNaviListener(sdkNaviListener)
++        val accepted = runCatching {
++            val to = sdkNaviTo(context)
++            val from = sdkNaviFrom(context)
++            navi.calculateDriveRoute(
++                listOf(com.amap.api.navi.model.NaviLatLng(from.first, from.second)),
++                listOf(com.amap.api.navi.model.NaviLatLng(to.first, to.second)),
++                emptyList<com.amap.api.navi.model.NaviLatLng>(),
++                com.amapilot.settings.Prefs.routeStrategyInt(context),
++            )
++        }.getOrDefault(false)
++        Log.i(
++            TAG, "sdknavi mounted gate=$gate calc=$accepted " +
++                "after ${SystemClock.elapsedRealtime() - startedAt}ms " +
++                "surface=${CarMapControl.metrics.value.width}x${CarMapControl.metrics.value.height}"
++        )
++        if (accepted) sdkNaviExperimentOn.value = true
++        return true
++    }
++
++    private var avoidCongestion = false
++
++    /** 换路（实验管线顶栏「选路」钮）：以当前位置为起点轮换策略重算
++     *  （偏好 ↔ 躲避拥堵，引导不中断——手机实验页同语义）。 */
++    internal fun sdkNaviSwitchRoute() {
++        val navi = com.amap.api.navi.AMapNavi.getInstance(context.applicationContext)
++        avoidCongestion = !avoidCongestion
++        val strategy = if (avoidCongestion) {
++            com.amap.api.navi.enums.PathPlanningStrategy.DRIVING_AVOID_CONGESTION
++        } else {
++            com.amapilot.settings.Prefs.routeStrategyInt(context)
++        }
++        val from = if (lastCarLat != 0.0) {
++            com.amap.api.navi.model.NaviLatLng(lastCarLat, lastCarLng)
++        } else {
++            val from0 = sdkNaviFrom(context)
++            com.amap.api.navi.model.NaviLatLng(from0.first, from0.second)
++        }
++        val to = sdkNaviTo(context)
++        val ok = runCatching {
++            navi.calculateDriveRoute(
++                listOf(from),
++                listOf(com.amap.api.navi.model.NaviLatLng(to.first, to.second)),
++                emptyList<com.amap.api.navi.model.NaviLatLng>(),
++                strategy,
++            )
++        }.getOrDefault(false)
++        Log.i(TAG, "sdknavi switchRoute strategy=$strategy ok=$ok")
++    }
++
++    /** 停止实验导航（宿主行程卡 ✕ → onStopNavigation 通道）：停引擎导航并
++     *  熄灭实验态——ticker 下一拍随之 navigationEnded、卡片退场回空闲形态。 */
++    internal fun stopSdkNaviExperiment() {
++        runCatching {
++            com.amap.api.navi.AMapNavi.getInstance(context.applicationContext).stopNavi()
++        }
++        sdkNaviExperimentOn.value = false
++        Log.i(TAG, "sdknavi: experiment navi stopped (host stop)")
++    }
++
++    /** 首次算路成功 → 启动 EMULATOR 模拟导航（后续重算不打断）。 */
++    private val sdkNaviListener = object : com.amap.api.navi.SimpleNaviListener() {
++        private var lastLocLog = 0L
++        private var pendingLaneBg: IntArray? = null
++
++        override fun onCalculateRouteSuccess(ids: IntArray?) {
++            if (sdkNaviStarted) return
++            sdkNaviStarted = true
++            val navi = com.amap.api.navi.AMapNavi.getInstance(context.applicationContext)
++            val started = runCatching {
++                navi.startNavi(com.amap.api.navi.enums.NaviType.EMULATOR)
++            }.getOrDefault(false)
++            runCatching { navi.setEmulatorNaviSpeed(45) }
++            Log.i(TAG, "sdknavi startNavi(EMULATOR)=$started")
++        }
++
++        override fun onCalculateRouteFailure(code: Int) {
++            Log.w(TAG, "sdknavi calc failure code=$code")
++        }
++
++        // ── 合成 NaviState → 车机卡片栈（方向卡/路程卡/车道/车速环全链预览）──
++        // 与 SdkNaviTestActivity 同归一化：数组版每车道 backgroundLane 优先、
++        // 单条版 backgroundLane 是整组方向按车道拆分
++        private var lastInfoLog = 0L
++        override fun onNaviInfoUpdate(info: com.amap.api.navi.model.NaviInfo?) {
++            if (info == null) return
++            val now = android.os.SystemClock.elapsedRealtime()
++            if (now - lastInfoLog >= 3_000L) {
++                lastInfoLog = now
++                Log.i(
++                    TAG, "sdknavi info: icon=${info.iconType} stepRemain=${info.curStepRetainDistance} " +
++                        "linkRemain=${info.curLinkRetainDistance} pathRemain=${info.pathRetainDistance} " +
++                        "pathTime=${info.pathRetainTime} nextRoad=${info.nextRoadName} " +
++                        "curRoad=${info.currentRoadName}"
++                )
++            }
++            val cur = expNavi.value
++            expNavi.value = cur.copy(
++                iconType = info.iconType,
++                actionText = NaviSession.actionText(info.iconType),
++                nextRoad = info.nextRoadName.orEmpty(),
++                stepRemainMeters = info.curStepRetainDistance,
++                routeRemainMeters = info.pathRetainDistance,
++                routeRemainSeconds = info.pathRetainTime,
++                currentRoad = info.currentRoadName.orEmpty(),
++                linkRemainMeters = info.curLinkRetainDistance,
++                lightCount = info.routeRemainLightCount,
++            )
++        }
++
++        override fun showLaneInfo(
++            laneInfo: Array<com.amap.api.navi.model.AMapLaneInfo>?,
++            b: ByteArray?,
++            b1: ByteArray?,
++        ) {
++            Log.i(
++                TAG, "sdknavi lanes(array): n=${laneInfo?.size ?: 0} " +
++                    "rec=${laneInfo?.count { it.isRecommended }}"
++            )
++            val entries = laneInfo?.toList().orEmpty()
++            if (entries.isEmpty()) return
++            val groupBg = pendingLaneBg
++            expLanes.value = entries.mapIndexed { i, l ->
++                val actions = l.backgroundLane?.toList()
++                    ?: groupBg?.getOrNull(i)?.let { listOf(it) }
++                    ?: emptyList()
++                NaviSession.LaneCell(actions, l.isRecommended)
++            }
++        }
++
++        override fun showLaneInfo(laneInfo: com.amap.api.navi.model.AMapLaneInfo?) {
++            Log.i(TAG, "sdknavi lanes(single): rec=${laneInfo?.isRecommended}")
++            if (laneInfo == null) return
++            val bg = laneInfo.backgroundLane ?: return
++            pendingLaneBg = bg
++            expLanes.value = bg.map { NaviSession.LaneCell(listOf(it), laneInfo.isRecommended) }
++        }
++
++        override fun hideLaneInfo() {
++            pendingLaneBg = null
++            expLanes.value = emptyList()
++        }
++
++        override fun onLocationChange(location: com.amap.api.navi.model.AMapNaviLocation?) {
++            // 车位探针（5s 一拍）：与相机中心对照判「相机是否跟车」；坐标存档供投影探针
++            location ?: return
++            location.coord?.let {
++                lastCarLat = it.latitude
++                lastCarLng = it.longitude
++                if (ownCarMarkerOn) updateOwnCarMarker(it.latitude, it.longitude, location.bearing)
++                val cur = expNavi.value
++                // EMULATOR 模式 speed 字段直接携带 km/h（stepRemain 递减实测车按配置速度
++                // 移动）——勿再 ×3.6（那会显示 162 的显示侧错误）；真机 GPS 才是 m/s
++                expNavi.value = cur.copy(
++                    speedKmh = location.speed.toInt().coerceAtLeast(0)
++                )
++                val now = android.os.SystemClock.elapsedRealtime()
++                if (now - lastLocLog >= 5_000L) {
++                    lastLocLog = now
++                    Log.i(
++                        TAG, "sdknavi loc: (${it.latitude},${it.longitude}) " +
++                            "spd=${location.speed} brg=${location.bearing}"
++                    )
++                }
++            }
++        }
++    }
++
++    /** 引擎最新车位（投影探针用）。 */
++    @Volatile private var lastCarLat = 0.0
++    @Volatile private var lastCarLng = 0.0
++
++    /** 实验叠加层状态：SDK 监听器写入、Compose 读取（CardMapOverlay 全卡片栈预览）。 */
++    internal val sdkNaviExperimentOn = androidx.compose.runtime.mutableStateOf(false)
++    internal val expNavi = androidx.compose.runtime.mutableStateOf(NaviState())
++    internal val expLanes =
++        androidx.compose.runtime.mutableStateOf(emptyList<NaviSession.LaneCell>())
++
++    /** gate 7：自绘 addMarker 车标（setCarBitmap 在 VD 上不渲染时的产品兜底路径）。 */
++    private var ownCarMarkerOn = false
++    private var ownCarMarker: Marker? = null
++
++    private fun updateOwnCarMarker(lat: Double, lng: Double, heading: Float) {
++        val view = sdkNaviView ?: return
++        runCatching {
++            val map = view.getMap()
++            val camB = map.cameraPosition.bearing
++            val angle = ((heading - 2f * camB) % 360f + 360f) % 360f
++            val pos = LatLng(lat, lng)
++            val m = ownCarMarker
++            if (m == null) {
++                ownCarMarker = map.addMarker(
++                    MarkerOptions().position(pos)
++                        .icon(BitmapDescriptorFactory.fromBitmap(sdkNaviCarBitmap(context, 137)))
++                        .anchor(0.5f, 0.5f)
++                        .zIndex(999f)
++                        .rotateAngle(angle)
++                )
++                Log.i(TAG, "sdknavi own car marker added @($lat,$lng) angle=$angle")
++            } else {
++                m.position = pos
++                m.rotateAngle = angle
++            }
++        }
++    }
++
+     /** 独立于地图加载回调挂载叠加层；延迟任务可安全重复执行。 */
+     private fun attachOverlay() {
+         if (composeView != null || deferredMapDead) return
+@@ -1422,15 +1975,57 @@ class CarMapPresentation(
+         }
+         composeView = compose
+         (compose.parent as? android.view.ViewGroup)?.removeView(compose)
+-        (mapView?.parent as? android.view.ViewGroup)?.addView(
++        // 临时实验：MapView 不存在时（sdknavi 管线）叠加层挂 root（在 navi view 之上）
++        ((mapView?.parent as? android.view.ViewGroup) ?: rootView)?.addView(
+             compose, android.widget.FrameLayout.LayoutParams(-1, -1)
+         )
++        compose.setContent {
++            MaterialTheme {
++                // 实验管线：SDK 监听器合成的 NaviState 直接喂卡片栈（全链预览）
++                val exp = sdkNaviExperimentOn.value
++                if (exp) {
++                    CarMapOverlay(
++                        navi = expNavi.value,
++                        cruise = null,
++                        lanes = expLanes.value,
++                        metrics = CarMapControl.metrics.value.scaledBy(160f / vdDensityDpi),
++                        logoSize = logoSize.value,
++                    )
++                } else {
++                    val navi by com.amapilot.navigation.NaviSession.state.collectAsState()
++                    val cruise by com.amapilot.navigation.CruiseSession.state.collectAsState()
++                    val lanes by com.amapilot.navigation.NaviSession.lanes.collectAsState()
++                    val naviActive by com.amapilot.navigation.NaviSession.activeFlow.collectAsState()
++                    val cruiseActive by com.amapilot.navigation.CruiseSession.activeFlow.collectAsState()
++                    CarMapOverlay(
++                        navi = navi.takeIf { naviActive },
++                        cruise = cruise.takeIf { cruiseActive },
++                        lanes = lanes,
++                        metrics = CarMapControl.metrics.value.scaledBy(160f / vdDensityDpi),
++                        logoSize = logoSize.value,
++                    )
++                }
++            }
++        }
+         Log.i(TAG, "overlay attached after ${SystemClock.elapsedRealtime() - surfaceReceivedAt}ms")
+     }
+ 
+     /** 投影通道暴露给选路自绘层（CarMapControl.projectToScreen）。 */
+     fun aMapForProject(): com.amap.api.maps.AMap? = aMap
+ 
++    /** 实验管线激活（SDK 视图存在即由其接管相机/缩放/全览通道）。 */
++    fun isSdkNaviExperiment(): Boolean = sdkNaviView != null
++
++    /** 实验导航运行态（模板层顶栏形态用：模拟导航运行时按导航形态渲染）。 */
++    fun sdkNaviExperimentActive(): Boolean = sdkNaviExperimentOn.value
++
++    /** 实验行程卡快照（宿主 RoutingInfo/TravelEstimate 数据源；
++     *  实验未激活返回 null → 消费方回落 NaviSession 真流）。 */
++    fun sdkNaviSnapshot(): NaviState? = expNavi.value.takeIf { sdkNaviExperimentOn.value }
++
++    /** scrollBy 不支持的一次性日志开关。 */
++    private var sdkScrollLogged = false
++
+     override fun onStop() {
+         // Surface 失效/显示切换时 Presentation 自动走 dismiss 流程
+         super.onStop()
+@@ -1472,6 +2067,8 @@ class CarMapPresentation(
+         // 共享 MapHolder 单例：离屏绝不可 onDestroy（引擎死后下一个 Presentation
+         // 拿到死 MapView = 黑屏）——仅暂停渲染，覆盖物由 MapHolder.reset 清
+         runCatching { mapView?.onPause() }
++        // 临时实验：sdknavi 视图同语义仅暂停（进程级销毁时随进程终止）
++        runCatching { sdkNaviView?.onPause() }
+         mapView = null
+         aMap = null
+         Log.i(TAG, "CarMapPresentation dismissed @${System.identityHashCode(this)}")
+@@ -2151,6 +2748,14 @@ class CarMapPresentation(
+ 
+     /** 将每笔宿主位移换算为地图平移，从已提交的目标继续移动。 */
+     fun scrollBy(dx: Float, dy: Float) {
++        // 实验管线：SDK 锁相机无自由拖图等价物（取景态只有 displayOverview/recoverLockMode）
++        if (sdkNaviView != null) {
++            if (!sdkScrollLogged) {
++                sdkScrollLogged = true
++                Log.i(TAG, "sdknavi: scroll not supported in lock camera model")
++            }
++            return
++        }
+         if (!surfaceAttached || !mapLoaded || !dx.isFinite() || !dy.isFinite() ||
+             (dx == 0f && dy == 0f)
+         ) return
+@@ -2192,6 +2797,19 @@ class CarMapPresentation(
+ 
+     /** 手动缩放：跟随态由同一相机更新位置和缩放，拖偏态保留当前取景中心。 */
+     fun zoomBy(factor: Float) {
++        // 实验管线：SDK 手动缩放（锁相机体系内步进；连按节流账本与 MapView 路径同源）
++        sdkNaviView?.let { sv ->
++            if (!factor.isFinite() || factor <= 0f || factor == 1f) return
++            runCatching { if (factor > 1f) sv.zoomIn() else sv.zoomOut() }
++            val now = SystemClock.elapsedRealtime()
++            manualZoomUntilMs = now + USER_CAM_IDLE_MS
++            if (userCamLastGestureMs != 0L) userCamLastGestureMs = now
++            if (CarMapControl.cameraMode.value == CarMapControl.CameraMode.OVERVIEW) {
++                CarMapControl.overviewPanned.value = true
++            }
++            Log.i(TAG, "sdknavi manual zoom factor=$factor")
++            return
++        }
+         if (!mapLoaded || !factor.isFinite() || factor <= 0f || factor == 1f) return
+         val map = aMap ?: return
+         val now = SystemClock.elapsedRealtime()
+@@ -2439,6 +3057,12 @@ class CarMapPresentation(
+      *  取景点集 = [overviewRemaining]（剩余路线）；行驶中剩余里程过半且用户未拖图时
+      *  自动重取景（见 [maybeRefitOverview]），全览始终是「当前位置→目的地」。 */
+     fun showOverview() {
++        // 实验管线：SDK 全览（displayOverview——路线全览取景）
++        sdkNaviView?.let { sv ->
++            runCatching { sv.displayOverview() }
++                .onFailure { Log.w(TAG, "sdknavi displayOverview failed", it) }
++            return
++        }
+         if (!mapLoaded) return
+         val full = NaviSession.routePoints.value ?: return
+         if (full.size < 2) return
+@@ -2485,6 +3109,18 @@ class CarMapPresentation(
+      *  [northUp]=true 按北向上 2D 落位（bearing/tilt 归零，箭头随真实航向）；
+      *  缺省斜向跟随（bearing=航向、tilt=机动曲线）。 */
+     fun recenterToLast(northUp: Boolean = false) {
++        // 实验管线：SDK 相机回正（setNaviMode + recoverLockMode——手机实验三态同源）
++        sdkNaviView?.let { sv ->
++            runCatching {
++                sv.setNaviMode(
++                    if (northUp) com.amap.api.navi.AMapNaviView.NORTH_UP_MODE
++                    else com.amap.api.navi.AMapNaviView.CAR_UP_MODE
++                )
++                sv.recoverLockMode()
++            }.onFailure { Log.w(TAG, "sdknavi recenter failed", it) }
++            Log.i(TAG, "sdknavi recenter(northUp=$northUp)")
++            return
++        }
+         panTarget = null
+         follow = true
+         manualZoomUntilMs = 0L
+@@ -2867,6 +3503,7 @@ class CarMapPresentation(
+         if (!rendering) return
+         rendering = false
+         runCatching { mapView?.onPause() }
++        runCatching { sdkNaviView?.onPause() }
+         Log.i(TAG, "car map rendering paused")
+     }
+ 
+@@ -2874,6 +3511,7 @@ class CarMapPresentation(
+         if (rendering || !surfaceAttached) return
+         rendering = true
+         runCatching { mapView?.onResume() }
++        runCatching { sdkNaviView?.onResume() }
+         Log.i(TAG, "car map rendering resumed")
+     }
+ }
+diff --git a/app/src/main/java/com/amapilot/auto/NavigationScreen.kt b/app/src/main/java/com/amapilot/auto/NavigationScreen.kt
+index 8bbc5f0..3807d6f 100644
+--- a/app/src/main/java/com/amapilot/auto/NavigationScreen.kt
++++ b/app/src/main/java/com/amapilot/auto/NavigationScreen.kt
+@@ -148,7 +148,10 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
+ 
+         override fun run() {
+             // 模板只在会话状态切换时重发（每次重发都会重播内容卡入场动画）
+-            val navi = NaviSession.isActive
++            // 实验管线 OR：模拟导航运行时同样按导航态驱动——navigationStarted 声明
++            // （宿主行程卡 ✕ 放行）、行程卡 5s 快照刷新、实验停 → navigationEnded
++            val navi = NaviSession.isActive ||
++                CarMapControl.presentation?.sdkNaviExperimentActive() == true
+             val cruise = CruiseSession.isActive
+             val overview = CarMapControl.overviewActive.value
+             val camMode = CarMapControl.cameraMode.value
+@@ -441,11 +444,22 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
+                 { handler.post(it) },
+                 object : androidx.car.app.navigation.NavigationManagerCallback {
+                     override fun onStopNavigation() {
+-                        android.util.Log.i(
+-                            "CarMapDisplay",
+-                            "host onStopNavigation -> NaviSession.stop"
+-                        )
+-                        NaviSession.stop()
++                        // 实验管线：宿主 ✕ = 停模拟导航（presentation 通道）；
++                        // 否则 release 唯一路径 NaviSession.stop
++                        val pres = CarMapControl.presentation
++                        if (pres != null && pres.sdkNaviExperimentActive()) {
++                            android.util.Log.i(
++                                "CarMapDisplay",
++                                "host onStopNavigation -> stop sdknavi experiment"
++                            )
++                            pres.stopSdkNaviExperiment()
++                        } else {
++                            android.util.Log.i(
++                                "CarMapDisplay",
++                                "host onStopNavigation -> NaviSession.stop"
++                            )
++                            NaviSession.stop()
++                        }
+                     }
+                 }
+             )
+@@ -495,8 +509,10 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
+             .setActionStrip(topStrip())
+         // 右竖排三态统一 = [缩放+][缩放−][相机 toggle]（[carMapStrip]）
+         b.setMapActionStrip(carMapStrip())
+-        // 宿主复合行程卡：RoutingInfo 机动步 + TravelEstimate（自带 ✕，旋钮可焦）
+-        if (com.amapilot.navigation.NaviSession.isActive && CarMapControl.hostTripCard) {
++        // 宿主复合行程卡：RoutingInfo 机动步 + TravelEstimate（自带 ✕，旋钮可焦）；
++        // 实验管线同一张宿主卡喂实验快照（[tripCardState] 单源，产品形态不变）
++        val expNavi = CarMapControl.presentation?.sdkNaviExperimentActive() == true
++        if ((com.amapilot.navigation.NaviSession.isActive || expNavi) && CarMapControl.hostTripCard) {
+             runCatching {
+                 b.setNavigationInfo(hostRoutingInfo())
+                 b.setDestinationTravelEstimate(hostTravelEstimate())
+@@ -509,7 +525,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
+ 
+     /** 宿主行程卡机动步（cue = 动作文字、road = 下条路；正文宿主不渲染）。 */
+     private fun hostRoutingInfo(): androidx.car.app.navigation.model.RoutingInfo {
+-        val s = com.amapilot.navigation.NaviSession.state.value
++        val s = tripCardState()
+         val step = androidx.car.app.navigation.model.Step.Builder()
+             .apply {
+                 if (s.actionText.isNotBlank()) setCue(s.actionText)
+@@ -523,7 +539,7 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
+ 
+     /** 宿主复合行程卡数据：剩余距离 + ETA + 剩余秒 + tripText（当前道路）。 */
+     private fun hostTravelEstimate(): androidx.car.app.navigation.model.TravelEstimate {
+-        val s = com.amapilot.navigation.NaviSession.state.value
++        val s = tripCardState()
+         val eta = System.currentTimeMillis() + s.routeRemainSeconds * 1000L
+         return androidx.car.app.navigation.model.TravelEstimate.Builder(
+             hostDistance(s.routeRemainMeters),
+@@ -536,16 +552,30 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
+             .build()
+     }
+ 
++    /** 行程卡数据单源：实验管线激活 = presentation 合成的引擎快照；
++     *  否则 NaviSession 真流（release 唯一路径）。 */
++    private fun tripCardState(): com.amapilot.navigation.NaviState =
++        CarMapControl.presentation?.sdkNaviSnapshot()
++            ?: com.amapilot.navigation.NaviSession.state.value
++
+     /** 顶栏：导航态 = 按功能独立图标钮 [选路][途经点][改目的地][设置]（旋钮焦点环
+      *  直达，宿主 4 动作硬上限；取消走宿主卡 ✕）；空闲/巡航 = 搜索钮
+      *  （NavigationTemplate 强制 ActionStrip，省略抛 IllegalStateException）。 */
+     private fun topStrip(): ActionStrip {
+         val b = ActionStrip.Builder()
+-        if (com.amapilot.navigation.NaviSession.isActive) {
++        // 实验管线旁路：模拟导航运行时顶栏同样按导航形态渲染（选路钮走实验换路
++        // 重算；途经点/改目的地/设置走宿主模板原通道）
++        val expNavi = CarMapControl.presentation?.sdkNaviExperimentActive() == true
++        if (com.amapilot.navigation.NaviSession.isActive || expNavi) {
+             val actions = listOf(
+                 stripIconAction(R.drawable.ic_car_routes) {
+                     CarMapControl.flashAction("alternates")
+-                    CarMapControl.onAlternates?.invoke()
++                    val pres = CarMapControl.presentation
++                    if (pres != null && pres.sdkNaviExperimentActive()) {
++                        pres.sdkNaviSwitchRoute()
++                    } else {
++                        CarMapControl.onAlternates?.invoke()
++                    }
+                 },
+                 stripIconAction(R.drawable.ic_car_waypoint) {
+                     CarMapControl.waypointMode.value = true
+diff --git a/app/src/main/java/com/amapilot/ui/MainActivity.kt b/app/src/main/java/com/amapilot/ui/MainActivity.kt
+index 9c8a5b4..a5ecdae 100644
+--- a/app/src/main/java/com/amapilot/ui/MainActivity.kt
++++ b/app/src/main/java/com/amapilot/ui/MainActivity.kt
+@@ -114,6 +114,9 @@ class MainActivity : ComponentActivity() {
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+         enableEdgeToEdge()
++        // 临时实验（amapilot_car_sdknavi）：给车机 Presentation 里的 AMapNaviView.onCreate
++        // 提供 Activity 宿主（验证后回退）
++        com.amapilot.auto.SdkNaviCarGate.hostActivity = this
+         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+         val appContext = applicationContext
+         // 隐私标志是进程内静态（setApiKey 会重置）：每次进程启动都须重注入，且先于
