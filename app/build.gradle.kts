@@ -88,6 +88,13 @@ android {
             manifestPlaceholders["extractNativeLibs"] = "true"
         }
     }
+    // play 变体 initWith(release) 只继承构建配置、不继承源集：main 引用的
+    // debug 门槛类（DebugGarageNavigation/DebugIndoorFixProvider）由
+    // src/release/java 提供 no-op stub，play 须一并编入，否则
+    // compilePlayKotlin 报 Unresolved reference（CI bundlePlay 失败实录）。
+    sourceSets.getByName("play") {
+        java.srcDirs("src/release/java")
+    }
     // 统一签名：debug/release 共用同一 keystore（方案 B）
     unifiedSigningConfig(this)
     buildTypes.all {
