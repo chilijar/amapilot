@@ -88,6 +88,10 @@ app/src/main/java/com/amapilot/
 
 
 - **导航渲染架构（SDK view 定稿）**：手机与 Android Auto 导航态地图统一由 `AMapNaviView` 渲染，负责底图、导航路线、已走段、车标、机动箭头和引擎导航相机。路线规划/会话/播报/路线选择仍由 `RoutePlanner`、`NaviSession` 与 `GuidanceController` 持有；转向卡、车道、车速、设置及宿主模板由 Compose/car-app 负责。巡航和浏览态继续使用 `MapView`。原自绘 TBT 地图渲染器、车机 Presentation 与 SDK 验证页快照放在仓库根 `archive/navigation-self-drawn/`，不属于 Gradle source set。
+- **手机导航进场三连跳的根因与修复（2026-12-30 实测实录，勿回退）**：开始导航后「跳动几下」= 三个独立跳变源叠加——
+  ①`AMapNaviView` 构造在**主线程同步初始化 native 引擎**（模拟器 swiftshader 2~3s、真机约 1s），DisposableEffect 里同步创建会挡住 Compose 首帧，用户先看冻结的路线预览；②新 GL 表面冷启 = 黑屏帧；③引擎无定位前相机冻在**默认位**（不是车位），首定位锁车再全幅跳转 + zoom 从默认位档位跳到锁相 zoom。修复（`PhoneSdkNavigationScreen` + `PhoneSdkNaviView`）：
+  **a)** 引擎创建改为 `main.post` 延后一轮消息——Compose 重组/effect 在帧回调内执行，post 的消息必然排在本帧 draw 之后，纯色遮罩先绘制、引擎初始化冻结的是遮罩（视觉无感）。**勿用 Choreographer `postFrameCallback` 门控**：UI 空闲后无新帧、回调永不触发 = 引擎不创建、导航卡死在遮罩（模拟器实录）；**b)** warm-up 遮罩（底色 = window_background_day/night，chrome 在其上照常就位）+ onMapReady 淡出 + 8s 兜底（对齐 MapScreen 冷启占位档）；**c)** 相机种子：构造时与 onMapLoaded 后各 `moveCamera` 一次到当前车位（引擎定位 ?: 系统 GPS lastKnown GCJ），**种子 zoom 必须与 setLockZoom 一致**否则锁车时缩放跳变；**d)** 手机锁相 zoom 接 `ManeuverZoom`（与车机同源；此前 SDK 默认 lockZoom=18 恒定，45km/h 过近约 2 档）。诊断：logcat `-s PhoneNavScreen PhoneSdkNaviView`（effect enter/initEngine/creating/seeded/map loaded 全链时序）。
+
 
 ## 高德 SDK 集成陷阱（结论速查）
 

@@ -16,6 +16,7 @@ import com.amap.api.navi.AMapNaviViewOptions
 import com.amap.api.navi.AmapPageType
 import com.amap.api.navi.enums.AMapNaviViewShowMode
 import com.amap.api.navi.model.RouteOverlayOptions
+import com.amap.api.maps.model.LatLng
 import com.amapilot.auto.CarMapControl
 import com.amapilot.settings.Prefs
 
@@ -23,10 +24,20 @@ import com.amapilot.settings.Prefs
 internal class PhoneSdkNaviView(
     private val context: Context,
     private val parent: FrameLayout,
+    /** 进场相机种子（当前已知车位）：地图就绪即落位，消除「引擎默认位 → 锁车」的地理跳变。 */
+    private val seedPosition: LatLng? = null,
+    /** 与种子一致的锁相 zoom（引擎锁车时不再发生缩放跳变）。 */
+    private val seedZoom: Int = 16,
+    /** 引擎首帧就绪回调（解除进场遮罩）。 */
+    private val onMapReady: () -> Unit = {},
 ) {
     private val transparent = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
     private val passed = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
         eraseColor(Color.rgb(0x9F, 0xB3, 0xC4))
+    }
+    // 引擎初始化计时探针：init 块与属性按声明顺序执行，须在 view 构造前
+    init {
+        android.util.Log.i("PhoneSdkNaviView", "creating AMapNaviView (engine init begins)")
     }
     val view = AMapNaviView(context, options())
     private var resumed = false
@@ -39,9 +50,15 @@ internal class PhoneSdkNaviView(
         // Reapply the app-wide edge-to-edge contract after SDK initialization.
         (activity as? ComponentActivity)?.enableEdgeToEdge()
         applyTransparentSystemBars(activity)
+        // 锁车 zoom 与种子一致：引擎首定位锁车时相机只做微调，不再全幅缩放跳变
+        runCatching { view.setLockZoom(seedZoom) }
+        // 引擎未就绪时的种子（可能被排队、也可能被内部初始化覆盖，onMapLoaded 再种一次）
+        seedCamera()
         view.setOnMapLoadedListener {
             android.util.Log.i("PhoneSdkNaviView", "AMapNaviView map loaded")
             view.map.showIndoorMap(true)
+            seedCamera()
+            onMapReady()
         }
         com.amapilot.auto.forceSurfaceBelow(view)
         if (com.amapilot.auto.CarRouteStarter.isEmulatorDevice()) {
@@ -58,6 +75,21 @@ internal class PhoneSdkNaviView(
         view.setPadding(0, 0, 0, 0)
         ViewCompat.requestApplyInsets(view)
         android.util.Log.i("PhoneSdkNaviView", "AMapNaviView initialized with Activity/NAVI")
+    }
+
+    /** 把相机种子到当前车位（未就绪时排队、就绪后立刻生效；调用幂等）。 */
+    private fun seedCamera() {
+        val target = seedPosition ?: return
+        runCatching {
+            view.map.moveCamera(
+                com.amap.api.maps.CameraUpdateFactory.newLatLngZoom(target, seedZoom.toFloat())
+            )
+        }.onSuccess {
+            android.util.Log.i(
+                "PhoneSdkNaviView",
+                "entry camera seeded to (${target.latitude},${target.longitude}) zoom=$seedZoom"
+            )
+        }
     }
 
     /** Restores the activity edge-to-edge contract after the SDK creates its internal view tree. */
@@ -88,7 +120,9 @@ internal class PhoneSdkNaviView(
 
     /** Sets an SDK zoom level while preserving SDK ownership of navigation position updates. */
     fun setZoom(zoom: Int) {
-        view.setLockZoom(zoom.coerceIn(3, 20))
+        val clamped = zoom.coerceIn(3, 20)
+        android.util.Log.i("PhoneSdkNaviView", "lock zoom -> $clamped")
+        view.setLockZoom(clamped)
     }
 
     /** Prevents the navigation view from replacing user gesture framing. */

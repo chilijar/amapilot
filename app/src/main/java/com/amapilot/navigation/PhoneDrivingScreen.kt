@@ -739,11 +739,18 @@ private fun PhoneSdkNavigationScreen(
     var panelExpanded by remember { mutableStateOf(false) }
     var showSteps by remember { mutableStateOf(false) }
     var viewHost by remember { mutableStateOf<PhoneSdkNaviView?>(null) }
+    // SDK 视图引擎 warm-up 遮罩：新 GL 表面冷启为黑屏、引擎默认相机不在车位，
+    // 就绪（onMapLoaded + 相机种子落位）后淡出——进场只剩一次「预览→跟随」切换
+    var mapReady by remember { mutableStateOf(false) }
+    // 速度档 + 机动窗口驱动的锁相 zoom（与车机 ManeuverZoom 同一策略）
+    val maneuverZoom = remember { ManeuverZoom() }
+    var appliedZoom by remember { mutableStateOf<Int?>(null) }
     val steps by NaviSession.routeSteps.collectAsState()
     var previewIndex by remember { mutableStateOf<Int?>(null) }
     val preview = previewIndex?.let(steps::getOrNull)
 
     DisposableEffect(context, lifecycleOwner) {
+        android.util.Log.i("PhoneNavScreen", "effect enter (navigating screen composed)")
         val activity = context.findActivityForNavi()
             ?: error("PhoneSdkNavigationScreen requires an Activity context")
         val root = activity.findViewById<FrameLayout>(android.R.id.content)
@@ -753,31 +760,97 @@ private fun PhoneSdkNavigationScreen(
             layoutParams = FrameLayout.LayoutParams(-1, -1)
         }
         root.addView(host, 0)
-        val sdkView = PhoneSdkNaviView(activity, host).also { it.setCameraMode(cameraMode) }
-        viewHost = sdkView
-        sdkView.view.map.mapType = if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
-            else com.amap.api.maps.AMap.MAP_TYPE_NAVI
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> sdkView.resume()
-                Lifecycle.Event.ON_PAUSE -> sdkView.pause()
-                else -> Unit
+        // AMapNaviView 构造会在主线程同步初始化 native 引擎（真机 ~1s，慢设备更久）。
+        // DisposableEffect 里同步创建会挡住首帧：用户先看到冻结的路线预览，随后才
+        // 黑屏/跳变。改为 post 到下一轮消息：Compose 重组/effect 在帧回调内执行，
+        // 该消息必然排在本帧 draw 之后——遮罩先绘制、引擎初始化冻结的是纯色遮罩。
+        //（勿用 Choreographer 帧回调门控：UI 空闲后无新帧，回调永不触发 = 引擎
+        // 不创建、导航卡在遮罩——模拟器实测实录。）
+        var sdkView: PhoneSdkNaviView? = null
+        var lifecycleObserver: LifecycleEventObserver? = null
+        var disposed = false
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val initEngine = Runnable {
+            android.util.Log.i("PhoneNavScreen", "initEngine run (disposed=$disposed)")
+            if (disposed) return@Runnable
+            // 进场种子：优先引擎定位（重进/接管导航时已有流），否则系统 GPS
+            // lastKnown（浏览态地图显示的就是它）——SDK 首帧即落位当前车位
+            val seed = NaviSession.location.value?.coord?.let { LatLng(it.latitude, it.longitude) }
+                ?: com.amapilot.map.SystemLocations.lastKnownGcj(activity)
+            val entry = NaviSession.state.value
+            val entryZoom = maneuverZoom.update(
+                entry.speedKmh.toFloat(), entry.stepIndex, entry.iconType,
+                entry.stepRemainMeters.toFloat(), android.os.SystemClock.elapsedRealtime(),
+                entry.standstill
+            )
+            appliedZoom = entryZoom
+            val created = PhoneSdkNaviView(
+                context = activity,
+                parent = host,
+                seedPosition = seed,
+                seedZoom = entryZoom,
+                onMapReady = { mapReady = true },
+            ).also { it.setCameraMode(cameraMode) }
+            sdkView = created
+            viewHost = created
+            created.view.map.mapType = if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
+                else com.amap.api.maps.AMap.MAP_TYPE_NAVI
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> created.resume()
+                    Lifecycle.Event.ON_PAUSE -> created.pause()
+                    else -> Unit
+                }
+            }
+            lifecycleObserver = observer
+            lifecycleOwner.lifecycle.addObserver(observer)
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                created.resume()
+            } else {
+                created.pause()
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            sdkView.resume()
-        } else {
-            sdkView.pause()
-        }
+        main.post(initEngine)
         onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            sdkView.release()
+            android.util.Log.i("PhoneNavScreen", "effect dispose")
+            disposed = true
+            main.removeCallbacks(initEngine)
+            lifecycleObserver?.let { lifecycleOwner.lifecycle.removeObserver(it) }
+            sdkView?.release()
             root.removeView(host)
             viewHost = null
         }
     }
     LaunchedEffect(cameraMode) { viewHost?.setCameraMode(cameraMode) }
+    // 昼夜热切换：SDK 视图 mapType 随 uiMode 更新（原自绘版同语义，迁移时曾丢失）
+    LaunchedEffect(isNight) {
+        viewHost?.view?.map?.mapType =
+            if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
+            else com.amap.api.maps.AMap.MAP_TYPE_NAVI
+    }
+    // 锁相 zoom 跟随速度档与机动窗口（车机同源 ManeuverZoom；内容变化才下发）
+    LaunchedEffect(viewHost) {
+        val host = viewHost ?: return@LaunchedEffect
+        NaviSession.state.collect { s ->
+            val zoom = maneuverZoom.update(
+                s.speedKmh.toFloat(), s.stepIndex, s.iconType, s.stepRemainMeters.toFloat(),
+                android.os.SystemClock.elapsedRealtime(), s.standstill
+            )
+            if (zoom != appliedZoom) {
+                appliedZoom = zoom
+                host.setZoom(zoom)
+            }
+        }
+    }
+    // onMapLoaded 回调丢失时的兜底：8s 后强制解除进场遮罩（与 MapScreen 冷启
+    // 占位同档；勿让导航卡在纯色）
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(8_000L)
+        if (!mapReady) {
+            android.util.Log.w("PhoneNavScreen", "mapReady timeout, lifting scrim")
+            mapReady = true
+        }
+    }
     LaunchedEffect(preview) {
         preview?.let { step ->
             viewHost?.preserveUserCamera()
@@ -788,6 +861,25 @@ private fun PhoneSdkNavigationScreen(
     }
 
     Box(Modifier.fillMaxSize()) {
+        // 引擎 warm-up 遮罩：底色与窗口背景一致（day/night），就绪后 240ms 淡出。
+        // 放在 chrome 之下——转向卡/底部栏随状态流立即就位，地图在其后渐显
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !mapReady,
+            exit = androidx.compose.animation.fadeOut(
+                androidx.compose.animation.core.tween(240)
+            ),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        androidx.compose.ui.res.colorResource(
+                            if (isNight) com.amapilot.R.color.window_background_night
+                            else com.amapilot.R.color.window_background_day
+                        )
+                    )
+            )
+        }
         androidx.compose.animation.AnimatedVisibility(
             visible = preview == null,
             modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
