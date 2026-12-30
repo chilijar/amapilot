@@ -230,6 +230,11 @@ object ClusterMapDisplay {
     fun resumeRendering() {
         sharedPresentation?.resumeRendering()
     }
+
+    /** Reapplies vehicle day/night changes on the cluster display. */
+    fun refreshDayNight() {
+        sharedPresentation?.refreshDayNight()
+    }
 }
 
 /**
@@ -294,6 +299,11 @@ class ClusterMapPresentation(
         manualZoomUntilMs = now + USER_CAM_IDLE_MS
         map.moveCamera(CameraUpdateFactory.zoomTo(manualZoomTarget))
         Log.i(TAG, "cluster manual zoom: $base -> $manualZoomTarget (scale=$factor)")
+    }
+
+    /** Reapplies the host's latest day/night mode after a vehicle configuration change. */
+    fun refreshDayNight() {
+        applyMapDayNight()
     }
 
     /** 视觉密度缩放（见 [clusterViewScale]）：1/scale 布局 + pivot(0,0) 缩放。 */
@@ -397,7 +407,6 @@ class ClusterMapPresentation(
         handler.postDelayed(followTick, FOLLOW_TICK_MS)
     }
 
-    /** 底图昼夜：与主屏同源 [CarMapControl.resolveNight]。 */
     private fun applyMapDayNight() {
         val night = CarMapControl.resolveNight(context)
         runCatching {

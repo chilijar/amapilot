@@ -33,6 +33,7 @@ class ClusterNavigationSession : Session() {
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         Log.i(TAG, "cluster car configuration changed -> dark=$dark")
         CarMapControl.carDarkMode.value = dark
+        ClusterMapDisplay.refreshDayNight()
     }
 
     override fun onCreateScreen(intent: android.content.Intent): Screen {

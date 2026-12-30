@@ -7,6 +7,20 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.31.3] - 2026-12-31
+
+### Fixed
+
+- Android Auto navigation follows the host vehicle day/night mode on the center
+  display and instrument cluster. Navigation camera lock waits for the initial
+  vehicle fix and stable host viewport, avoids short-lived zoom target changes,
+  and ignores small anchor jitter that can interrupt SDK follow.
+- Stopping navigation clears SDK-owned route overlays and hands the vehicle
+  marker back to the idle renderer without leaving a stale or duplicate arrow.
+- Left-hand-drive SDK vehicle anchors stay on the driver's side on wide and
+  high-resolution displays while right-hand-drive layouts retain their map-pane
+  alignment.
+
 ## [0.31.2] - 2026-12-30
 
 ### Fixed

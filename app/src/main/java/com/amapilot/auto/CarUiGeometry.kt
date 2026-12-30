@@ -271,7 +271,12 @@ object CarUiGeometry {
 
     /** SDK car anchor in a media split, centered within the map pane beside the rail. */
     fun sdkAnchorX(m: CarScreenMetrics, overlayColumnWidth: Int): Int {
-        if (m.rightHandDrive || !m.hostCardColumn || m.insetRight < CarScreenMetrics.RIGHT_INSET_APPLY_MIN) {
+        if (!m.rightHandDrive) {
+            // Left-hand-drive navigation keeps the vehicle left of the usable map center.
+            return (m.left + m.contentWidth * 0.40f).toInt()
+                .coerceIn(m.left, m.right)
+        }
+        if (m.insetRight < CarScreenMetrics.RIGHT_INSET_APPLY_MIN) {
             return mapCenterX(m, overlayColumnWidth)
         }
         // The host already excludes the trip card. Only shift toward the pane center

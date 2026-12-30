@@ -21,6 +21,8 @@ class NavigationSession : Session() {
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         android.util.Log.i("CarAppService", "car configuration changed -> dark=$dark")
         CarMapControl.carDarkMode.value = dark
+        CarMapControl.presentation?.refreshDayNight()
+        ClusterMapDisplay.refreshDayNight()
     }
 
     override fun onCreateScreen(intent: Intent): Screen {

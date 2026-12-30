@@ -79,6 +79,15 @@ private const val BEARING_STEP = 8f
 // 稳态跟随相机 glide 时长 = **帧周期**（250ms）：每拍动画走完即被下一拍接续；
 // 长于帧周期会在减速曲线中途重启 = 速度脉动。可用 amapilot_follow_anim_ms 覆盖。
 private const val FOLLOW_ANIM_MS = 250L
+// Let AMapNaviView finish its camera lock transition before changing the locked zoom.
+private const val SDK_CAMERA_SETTLE_MS = 2_000L
+private const val SDK_INITIAL_LOCK_DELAY_MS = 1_500L
+private const val SDK_VIEWPORT_SETTLE_MS = 750L
+private const val SDK_ANCHOR_UPDATE_MIN_PX = 8
+private val TRANSPARENT_CAR_BITMAP = android.graphics.Bitmap.createBitmap(
+    16, 16, android.graphics.Bitmap.Config.ARGB_8888
+)
+private const val SDK_ZOOM_TARGET_DWELL_MS = 1_500L
 
 // 箭头 marker 引擎侧线性插值时长 = 帧周期（TranslateAnimation + Linear，
 // 消 250ms 步进台阶；帧 N 目标 = 帧 N+1 起点）。
@@ -1063,7 +1072,14 @@ class CarMapPresentation(
 
     private var mapView: MapView? = null
     private var sdkNaviView: com.amap.api.navi.AMapNaviView? = null
+    private var sdkMapPoll: Runnable? = null
     private var sdkCameraMode: CarMapControl.CameraMode? = null
+    private var sdkCameraModeChangedAtMs = 0L
+    private var sdkNavigationStartedAtMs = 0L
+    private var sdkViewportChangedAtMs = 0L
+    private var pendingSdkZoom: Int? = null
+    private var pendingSdkZoomSinceMs = 0L
+    private var sdkOverviewFitAtMs = 0L
     private var indoorMap: CarIndoorMap? = null
     private var indoorVisible = false
     private var indoorBuildingId: String? = null
@@ -1087,17 +1103,70 @@ class CarMapPresentation(
     /** SDK owns navigation camera updates, while the ticker retains live position bookkeeping. */
     fun syncSdkCamera() {
         val view = sdkNaviView ?: return
-        if (!NaviSession.isActive || CarMapControl.routeSelect.value != null) return
+        // AMapNaviView.map may exist before its first rendered map frame. Starting the SDK lock
+        // during that interval races onMapLoaded/engine's first navigation fix and can leave the
+        // camera behind while the car marker advances. The navigation ticker retries after ready.
+        if (!mapLoaded || !NaviSession.isActive || CarMapControl.routeSelect.value != null) return
         val mode = CarMapControl.cameraMode.value
-        if (mode == sdkCameraMode) return
-        sdkCameraMode = mode
+        if (mode == sdkCameraMode) {
+            if (mode == CarMapControl.CameraMode.OVERVIEW &&
+                android.os.SystemClock.elapsedRealtime() - sdkOverviewFitAtMs >= 5_000L
+            ) showOverview()
+            return
+        }
         when (mode) {
-            CarMapControl.CameraMode.OVERVIEW -> view.displayOverview()
+            CarMapControl.CameraMode.OVERVIEW -> {
+                sdkCameraMode = mode
+                showOverview()
+            }
             else -> {
+                // On navigation entry, activeFlow can arrive before NaviSession has its first
+                // location. Do not mark the camera mode synchronized or arm SDK lock without a
+                // map and live vehicle fix; the next location tick retries this transition.
+                val now = android.os.SystemClock.elapsedRealtime()
+                val initialLockDelay = sdkCameraMode == null &&
+                    now - sdkNavigationStartedAtMs < SDK_INITIAL_LOCK_DELAY_MS
+                val viewportStillChanging = now - sdkViewportChangedAtMs < SDK_VIEWPORT_SETTLE_MS
+                if (initialLockDelay || viewportStillChanging) {
+                    Log.d(
+                        TAG,
+                        "SDK camera mode=$mode waiting for startup layout " +
+                            "(nav=${now - sdkNavigationStartedAtMs}ms " +
+                            "viewport=${now - sdkViewportChangedAtMs}ms)"
+                    )
+                    return
+                }
+                val fix = liveFollowFix() ?: run {
+                    Log.d(TAG, "SDK camera mode=$mode waiting for live fix")
+                    return
+                }
+                val map = view.map ?: run {
+                    Log.d(TAG, "SDK camera mode=$mode waiting for map")
+                    return
+                }
+                // displayOverview() moves the SDK camera away from the vehicle. Seed it back at
+                // the live fix before asking the navigation renderer to resume its lock; otherwise
+                // the first lock frame can retain the overview target and leave the car off-screen.
+                val zoom = appliedSdkZoom?.toFloat() ?: 16f
+                runCatching {
+                    map.moveCamera(
+                        com.amap.api.maps.CameraUpdateFactory.newLatLngZoom(
+                            com.amap.api.maps.model.LatLng(fix.lat, fix.lng), zoom
+                        )
+                    )
+                }.onFailure { Log.w(TAG, "SDK camera reseed failed", it) }
+                sdkCameraMode = mode
+                sdkCameraModeChangedAtMs = android.os.SystemClock.elapsedRealtime()
+                val options = view.viewOptions
+                options.setAutoLockCar(true)
+                view.setViewOptions(options)
                 view.setNaviMode(if (mode == CarMapControl.CameraMode.NORTH)
                     com.amap.api.navi.AMapNaviView.NORTH_UP_MODE
                 else com.amap.api.navi.AMapNaviView.CAR_UP_MODE)
                 view.recoverLockMode()
+                appliedSdkZoom = null
+                pendingSdkZoom = null
+                pendingSdkZoomSinceMs = 0L
             }
         }
         Log.i(TAG, "SDK camera mode=$mode")
@@ -1128,6 +1197,11 @@ class CarMapPresentation(
     /** 共用带 3D 建筑的底图，按车辆昼夜切换。 */
     private fun carMapType(night: Boolean): Int =
         if (night) com.amap.api.maps.AMap.MAP_TYPE_NIGHT else com.amap.api.maps.AMap.MAP_TYPE_NORMAL
+
+    fun refreshDayNight() {
+        appliedMapType = null
+        applyMapDayNight()
+    }
 
     private fun applyMapDayNight() {
         val night = CarMapControl.resolveNight(context)
@@ -1274,28 +1348,67 @@ class CarMapPresentation(
         val initialFix = liveFollowFix()
         val view = createCarSdkNaviView(context)
         sdkNaviView = view
-        // The SDK's Bundle-only overload initializes NAVI with no Activity dependency.
-        view.onCreate(savedInstanceState)
-        // 高德 GLSurfaceView 可能置顶盖住叠加层：遍历内部 SurfaceView 强制置底
-        forceSurfaceBelow(view)
-        // 模拟器（VD + 软件 GL）：dirty-render 信号丢失会首帧后冻帧 → 仅模拟器切连续渲染
-        if (CarRouteStarter.isEmulatorDevice()) forceContinuousRender(view)
-
-        val map = view.map
-        // Keep indoor floor-plan rendering enabled on the AA map. Activation is view-driven.
-        runCatching { map.showIndoorMap(true) }
-        map.observeIndoorBuilding { info ->
-            Log.i(
-                TAG,
-                "indoor building activate poiid=${info?.poiid} " +
-                    "floors=${info?.floor_names?.contentToString()} " +
-                    "indexes=${info?.floor_indexs?.contentToString()} " +
-                    "active=${info?.activeFloorIndex}/${info?.activeFloorName}"
-            )
-        }
-        // SDK 只在 GL 引擎创建时读取密度，必须在 Surface 挂载前下发。
         val metrics = CarMapControl.metrics.value
         mapViewScale = 1f
+        view.pivotX = 0f
+        view.pivotY = 0f
+        view.scaleX = mapViewScale
+        view.scaleY = mapViewScale
+        root.addView(
+            view, 0,
+            android.widget.FrameLayout.LayoutParams(
+                if (metrics.width > 0) (metrics.width / mapViewScale).toInt() else -1,
+                if (metrics.height > 0) (metrics.height / mapViewScale).toInt() else -1
+            )
+        )
+        // The renderer's map is created asynchronously after the view is attached/resumed.
+        view.onCreate(savedInstanceState)
+        view.onResume()
+        forceSurfaceBelow(view)
+        if (CarRouteStarter.isEmulatorDevice()) forceContinuousRender(view)
+        awaitSdkMap(view, root, metrics, initialFix, startedAt)
+    }
+
+    /** Waits for AMapNaviView's TextureMapView to publish its AMap instance. */
+    private fun awaitSdkMap(
+        view: com.amap.api.navi.AMapNaviView,
+        root: android.widget.FrameLayout,
+        metrics: CarScreenMetrics,
+        initialFix: FollowFix?,
+        startedAt: Long,
+    ) {
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val deadline = SystemClock.elapsedRealtime() + 10_000L
+        sdkMapPoll?.let(handler::removeCallbacks)
+        val poll = object : Runnable {
+            override fun run() {
+                if (deferredMapDead || sdkNaviView !== view) return
+                val map = view.map
+                if (map != null) {
+                    configureSdkMap(view, map, root, metrics, initialFix, startedAt)
+                    return
+                }
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    Log.e(TAG, "AMapNaviView map did not become available after 10s")
+                    return
+                }
+                handler.postDelayed(this, 100L)
+            }
+        }
+        sdkMapPoll = poll
+        handler.post(poll)
+    }
+
+    /** Installs map listeners and navigation overlays after the SDK map is ready. */
+    private fun configureSdkMap(
+        view: com.amap.api.navi.AMapNaviView,
+        map: com.amap.api.maps.AMap,
+        root: android.widget.FrameLayout,
+        metrics: CarScreenMetrics,
+        initialFix: FollowFix?,
+        startedAt: Long,
+    ) {
+        // SDK 只在 GL 引擎创建时读取密度，必须在 Surface 挂载前下发。
         val referenceTextPx = android.util.TypedValue.applyDimension(
             android.util.TypedValue.COMPLEX_UNIT_SP, 16f, context.resources.displayMetrics,
         )
@@ -1319,6 +1432,22 @@ class CarMapPresentation(
             }
         })
         view.setOnMapLoadedListener {
+            // AMapNaviView.getMap() can be null before its GL map finishes loading.
+            // Arm indoor rendering and listeners only after this callback.
+            view.map?.let { loadedMap ->
+                runCatching { loadedMap.showIndoorMap(true) }
+                runCatching {
+                    loadedMap.observeIndoorBuilding { info ->
+                        Log.i(
+                            TAG,
+                            "indoor building activate poiid=${info?.poiid} " +
+                                "floors=${info?.floor_names?.contentToString()} " +
+                                "indexes=${info?.floor_indexs?.contentToString()} " +
+                                "active=${info?.activeFloorIndex}/${info?.activeFloorName}"
+                        )
+                    }
+                }.onFailure { Log.w(TAG, "indoor building listener unavailable", it) }
+            }
             updateLogoSize()
             mapLoaded = true
             Log.i(TAG, "AMap engine loaded (car display) after ${SystemClock.elapsedRealtime() - surfaceReceivedAt}ms")
@@ -1405,11 +1534,28 @@ class CarMapPresentation(
         // the app's location source until a navigation session takes over.
         scope.launch {
             NaviSession.activeFlow.collect { active ->
+                sdkNavigationStartedAtMs = if (active) {
+                    SystemClock.elapsedRealtime()
+                } else {
+                    0L
+                }
                 sdkCameraMode = null
                 maneuverZoom = com.amapilot.navigation.ManeuverZoom()
                 appliedSdkZoom = null
-                arrowMarker?.isVisible = !active
-                if (!active) {
+                sdkNaviView?.viewOptions?.let { options ->
+                    options.setNaviArrowVisible(active)
+                    options.setCarBitmap(
+                        if (active) com.amapilot.navigation.arrowDescriptor(context).bitmap
+                        else TRANSPARENT_CAR_BITMAP
+                    )
+                    options.setAutoDrawRoute(active)
+                    sdkNaviView?.setViewOptions(options)
+                }
+                if (active) {
+                    arrowMarker?.isVisible = false
+                } else {
+                    clearStoppedSdkRoute(map)
+                    arrowMarker = null
                     map.setLocationSource(carAwareGpsSource(context))
                     map.myLocationStyle = MyLocationStyle()
                         .myLocationType(MyLocationStyle.LOCATION_TYPE_SHOW)
@@ -1456,22 +1602,6 @@ class CarMapPresentation(
         }
         if (initialFix == null) map.moveCamera(CameraUpdateFactory.zoomTo(14.5f))
 
-        // MapView 几何缩放（[mapViewScale]）：1/SCALE 尺寸布局 + pivot 0,0 缩放，
-        // 底图地名字体等比缩小到接近卡片字号；GL 表面填充开销 1/SCALE²
-        val scaled = metrics.width > 0 && metrics.height > 0
-        view.pivotX = 0f
-        view.pivotY = 0f
-        view.scaleX = mapViewScale
-        view.scaleY = mapViewScale
-        root.apply {
-            addView(
-                view, 0,
-                android.widget.FrameLayout.LayoutParams(
-                    if (scaled) (metrics.width / mapViewScale).toInt() else -1,
-                    if (scaled) (metrics.height / mapViewScale).toInt() else -1
-                )
-            )
-        }
         Log.i(TAG, "AMapNaviView mounted after ${SystemClock.elapsedRealtime() - surfaceReceivedAt}ms " +
             "(init=${SystemClock.elapsedRealtime() - startedAt}ms)")
         updateLogoSize()
@@ -1530,6 +1660,8 @@ class CarMapPresentation(
     override fun dismiss() {
         panTarget = null
         deferredMapDead = true
+        sdkMapPoll?.let { android.os.Handler(android.os.Looper.getMainLooper()).removeCallbacks(it) }
+        sdkMapPoll = null
         if (CarMapControl.presentation === this) {
             CarMapControl.presentation = null
             CarMapControl.carSessionActive.value = false
@@ -1566,6 +1698,35 @@ class CarMapPresentation(
         aMap = null
         Log.i(TAG, "CarMapPresentation dismissed @${System.identityHashCode(this)}")
         super.dismiss()
+    }
+
+    /** Clears SDK-owned navigation overlays when the shared renderer returns to idle mode. */
+    private fun clearStoppedSdkRoute(map: com.amap.api.maps.AMap) {
+        if (sdkNaviView == null) return
+        runCatching {
+            map.isMyLocationEnabled = false
+            map.clear()
+            map.isMyLocationEnabled = true
+            runCatching { map.showIndoorMap(true) }
+            runCatching { map.isTrafficEnabled = true }
+            runCatching {
+                map.uiSettings.isZoomControlsEnabled = false
+                map.uiSettings.isMyLocationButtonEnabled = false
+                map.uiSettings.isCompassEnabled = false
+                map.uiSettings.isScaleControlsEnabled = false
+            }
+            map.setOnCameraChangeListener(object : com.amap.api.maps.AMap.OnCameraChangeListener {
+                override fun onCameraChange(position: com.amap.api.maps.model.CameraPosition?) {
+                    CarMapControl.cameraTick.value++
+                }
+
+                override fun onCameraChangeFinish(position: com.amap.api.maps.model.CameraPosition?) {
+                    CarMapControl.cameraTick.value++
+                }
+            })
+            applyMapDayNight()
+            Log.i(TAG, "stopped SDK route overlays cleared")
+        }.onFailure { Log.w(TAG, "failed to clear stopped SDK route overlays", it) }
     }
 
     // ── 路线绘制 + 3D 跟随相机（对齐手机端 TbtScreen 实现） ──
@@ -1871,18 +2032,28 @@ class CarMapPresentation(
             val guidance = NaviSession.state.value
             val zoom = maneuverZoom.update(speedKmh, guidance.stepIndex, guidance.iconType,
                 guidance.stepRemainMeters.toFloat(), now, stopped = guidance.standstill)
+            val cameraModeSettled = now - sdkCameraModeChangedAtMs >= SDK_CAMERA_SETTLE_MS
             if (CarMapControl.cameraMode.value != CarMapControl.CameraMode.OVERVIEW &&
                 CarMapControl.routeSelect.value == null && !CarMapControl.followPaused.value &&
-                now >= manualZoomUntilMs && zoom != appliedSdkZoom
+                cameraModeSettled && now >= manualZoomUntilMs
             ) {
-                sdkNaviView?.setLockZoom(zoom)
-                appliedSdkZoom = zoom
-                Log.i(TAG, "maneuver zoom=$zoom step=${guidance.stepIndex} icon=${guidance.iconType} distance=${guidance.stepRemainMeters}")
+                if (zoom != pendingSdkZoom) {
+                    pendingSdkZoom = zoom
+                    pendingSdkZoomSinceMs = now
+                }
+                if (zoom != appliedSdkZoom && now - pendingSdkZoomSinceMs >= SDK_ZOOM_TARGET_DWELL_MS) {
+                    sdkNaviView?.setLockZoom(zoom)
+                    appliedSdkZoom = zoom
+                    Log.i(TAG, "maneuver zoom=$zoom step=${guidance.stepIndex} icon=${guidance.iconType} distance=${guidance.stepRemainMeters}")
+                }
+            } else {
+                pendingSdkZoom = null
+                pendingSdkZoomSinceMs = 0L
             }
             applyViewportCenter(CarMapControl.metrics.value)
             if (CarMapControl.cameraMode.value == CarMapControl.CameraMode.OVERVIEW &&
                 !CarMapControl.overviewPanned.value && sdkNaviView?.isRouteOverviewNow == false
-            ) sdkNaviView?.displayOverview()
+            ) showOverview()
             return
         }
         val a = aMap ?: return
@@ -2369,7 +2540,13 @@ class CarMapPresentation(
         // 预导航态引擎无路线：refit 回调带空 paths 会清掉缓存（自绘层消失根因）
         if (paths.isEmpty()) return
         follow = false
-        sdkNaviView?.setShowMode(com.amap.api.navi.enums.AMapNaviViewShowMode.SHOW_MODE_DEFAULT)
+        sdkNaviView?.let { view ->
+            val options = view.viewOptions
+            options.setAutoLockCar(false)
+            view.setViewOptions(options)
+            view.setShowMode(com.amap.api.navi.enums.AMapNaviViewShowMode.SHOW_MODE_DEFAULT)
+            view.setNaviMode(com.amap.api.navi.AMapNaviView.NORTH_UP_MODE)
+        }
         setGuidanceLinesVisible(false)
         drawSelectGraphics(paths, opts)
         fitRouteSelection(a, paths.values, opts.size)
@@ -2495,7 +2672,7 @@ class CarMapPresentation(
         fallbackZoom: Float? = null,
         routeViewport: RouteSelectViewport? = null,
     ): Boolean {
-        val animate = routeViewport == null
+        val animate = routeViewport == null && sdkNaviView == null
         val span = frameSpanOf(paths) ?: return false
         panTarget = null
         val m = CarMapControl.metrics.value
@@ -2577,11 +2754,6 @@ class CarMapPresentation(
      *  取景点集 = [overviewRemaining]（剩余路线）；行驶中剩余里程过半且用户未拖图时
      *  自动重取景（见 [maybeRefitOverview]），全览始终是「当前位置→目的地」。 */
     fun showOverview() {
-        sdkNaviView?.takeIf { NaviSession.isActive }?.let {
-            it.displayOverview()
-            sdkCameraMode = CarMapControl.CameraMode.OVERVIEW
-            return
-        }
         if (!mapLoaded) return
         val full = NaviSession.routePoints.value ?: return
         if (full.size < 2) return
@@ -2611,7 +2783,15 @@ class CarMapPresentation(
             TAG, "overview fit: ${pts.size}/${routePts.size} pts " +
                 "remain=${if (lastEffPosCum > 0) "${lastEffPosCum.toInt()}m" else "n/a"}"
         )
-        if (fitPathsToVisible(a, listOf(pts), OVERVIEW_PADDING, cx, cy)) return
+        sdkNaviView?.let { view ->
+            val options = view.viewOptions
+            options.setAutoLockCar(false)
+            view.setViewOptions(options)
+            view.setShowMode(com.amap.api.navi.enums.AMapNaviViewShowMode.SHOW_MODE_DEFAULT)
+            sdkCameraMode = CarMapControl.CameraMode.OVERVIEW
+            sdkOverviewFitAtMs = android.os.SystemClock.elapsedRealtime()
+        }
+        if (fitPathsToVisible(a, listOf(pts), OVERVIEW_PADDING, cx, cy, fallbackZoom = 12.5f)) return
         val builder = LatLngBounds.builder()
         pts.forEach { builder.include(it) }
         runCatching {
@@ -2636,6 +2816,7 @@ class CarMapPresentation(
             userCamLastGestureMs = 0L
             val options = it.viewOptions
             options.setAutoChangeZoom(false)
+            options.setAutoLockCar(true)
             it.setViewOptions(options)
             sdkCameraMode = null
             syncSdkCamera()
@@ -2803,11 +2984,13 @@ class CarMapPresentation(
      *  全览/选路态重新拟合边界；手拖压平态保持北向上，仅重贴箭头。 */
     /** 可见区变化（宿主展开/收起副窗口）：与尺寸变化同一套处理。 */
     fun onViewportChanged() {
+        sdkViewportChangedAtMs = SystemClock.elapsedRealtime()
         Log.i(TAG, "viewport changed -> re-anchor map center + camera")
         updateViewport()
     }
 
     fun onSurfaceResized() {
+        sdkViewportChangedAtMs = SystemClock.elapsedRealtime()
         panTarget = null
         // 超宽屏/宿主多窗口：MapView 布局尺寸在 onCreate 定死，resize 后不重布局则露窗底灰边。
         // **尺寸取权威值 [CarMapControl.metrics]**（attachSurface 在 VD resize 后、本方法前
@@ -2912,13 +3095,16 @@ class CarMapPresentation(
         sdkNaviView?.takeIf { NaviSession.isActive }?.let { view ->
             val x = g.sdkAnchorX(m, overlayColumnWidth(m))
             val y = m.top + (m.contentHeight * 0.70f).toInt()
-            if (x != lastCenterX || y != lastCenterY) {
+            val anchorDelta = maxOf(kotlin.math.abs(x - lastCenterX), kotlin.math.abs(y - lastCenterY))
+            if ((lastCenterX < 0 || anchorDelta >= SDK_ANCHOR_UPDATE_MIN_PX) &&
+                (x != lastCenterX || y != lastCenterY)
+            ) {
                 lastCenterX = x
                 lastCenterY = y
                 val options = view.viewOptions
                 options.setPointToCenter(x.toDouble() / m.width, y.toDouble() / m.height)
                 view.setViewOptions(options)
-                Log.i(TAG, "SDK anchor ($x,$y) surface=${m.width}x${m.height}")
+                Log.i(TAG, "SDK anchor ($x,$y) delta=$anchorDelta surface=${m.width}x${m.height}")
             }
             return
         }

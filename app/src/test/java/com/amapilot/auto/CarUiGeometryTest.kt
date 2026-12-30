@@ -763,13 +763,20 @@ class CarUiGeometryTest {
     }
 
     @Test
-    fun sdkAnchorCentersInUltrawideMediaMapPane() {
-        val m = CarScreenMetrics.of(1816, 509, 424, 88, 1104, 497)
-        assertEquals(558, g.sdkAnchorX(m, 412))
-        val narrow = CarScreenMetrics.of(1280, 480, 424, 88, 650, 468)
-        assertTrue(g.sdkAnchorX(narrow, 412) > 424)
-        assertTrue(g.sdkAnchorX(m, 412) < g.mapCenterX(m, 412))
-        val full = CarScreenMetrics.of(1816, 509, 424, 88, 1792, 497)
-        assertEquals(g.mapCenterX(full, 412), g.sdkAnchorX(full, 412))
+    fun sdkAnchorKeepsLeftHandDriveVehicleLeftOfMapCenterAtHighResolution() {
+        val wide = CarScreenMetrics(1920, 1080)
+        val anchor = g.sdkAnchorX(wide, 412)
+        assertEquals(768, anchor)
+        assertTrue(anchor < wide.centerX)
+
+        val split = CarScreenMetrics.of(1816, 509, 424, 88, 1104, 497)
+        assertTrue(g.sdkAnchorX(split, 412) < (split.left + split.right) / 2)
+    }
+
+    @Test
+    fun sdkAnchorUsesRightHandDriveMapPaneWhenConfigured() {
+        val m = CarScreenMetrics.of(1816, 504, 1048, 24, 1792, 492, rightHandDrive = true)
+        assertTrue(g.sdkAnchorX(m, 412) >= m.left)
+        assertTrue(g.sdkAnchorX(m, 412) < m.right)
     }
 }
