@@ -21,6 +21,16 @@
 - Phone navigation now preserves edge-to-edge map rendering behind the status
   and navigation bars after the AMap navigation view is initialized. The custom
   turn card remains inset below the status bar.
+- Starting phone navigation no longer jumps through a frozen route preview, a
+  black frame, and a wrong-position camera before settling into guidance. The
+  AMap navigation engine now initializes under a scrim that draws immediately
+  (the previous screen froze for the duration of the synchronous engine
+  construction), the camera is seeded to the current vehicle position at the
+  follow zoom so the first car lock only nudges, and the lock zoom follows
+  speed bands and maneuver windows through the same policy as the car screen
+  instead of staying pinned at the SDK default. Day/night map style switching
+  during navigation is restored. Pending real-device validation: engine
+  warm-up duration on a real phone and scrim pacing.
 
 ## [0.31.0] - 2026-12-28
 
