@@ -308,7 +308,9 @@ app/src/main/java/com/amapilot/
   麦克风唤起 = 宿主焦点固有行为（app 层不可抑制）。
 - **选路两步确认**：进入选路屏时全部路线等权显示；首次点路线行（触摸或旋钮
   按压）只高亮该路线，再次激活同一行才提交并关屏。旋钮转动由宿主移动焦点，
-  不派发地图预览回调。`CarRouteSelectScreen` 不挂 header BACK，取消走宿主返回通道。
+  不派发地图预览回调。`CarRouteSelectScreen` header 挂 BACK（2026-12-31 真车反馈：纯触屏
+  车机无宿主返回控件，取消选路被卡死——触屏可用性优先于旋钮初焦一格格的顺序，
+  代价 = 旋钮初焦先落 BACK、多转一格到路线行）。
 - **多路线**：`calculateDriveRoute(..., DRIVING_MULTIPLE_ROUTES_DEFAULT)` 的 `naviPaths`
   原点锚定，行驶中 `allLength/allTime` 不刷新。导航前 `selectRouteId` 正常；导航中
   `selectRouteId` / `selectMainPathID` 会造成引导流停滞。手机导航面板仍经 `recalculate`

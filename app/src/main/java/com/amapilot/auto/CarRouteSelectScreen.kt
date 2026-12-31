@@ -2,6 +2,7 @@ package com.amapilot.auto
 
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
+import androidx.car.app.model.Action
 import androidx.car.app.model.Header
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
@@ -77,8 +78,15 @@ class CarRouteSelectScreen(carContext: CarContext) : Screen(carContext) {
             .setMapController(MapController.Builder().build())
             .setContentTemplate(
                 ListTemplate.Builder()
-                    // 不挂 BACK 动作，旋钮进入列表时优先落在路线行。
-                    .setHeader(Header.Builder().setTitle("选择路线").build())
+                    // 纯触屏车机没有宿主返回控件，取消选路只能靠 header BACK
+                    // （搜索屏/设置屏同款）；旋钮初焦会先落在 BACK 上，多转一格
+                    // 到路线行——触屏可用性优先于旋钮一格格的焦点顺序。
+                    .setHeader(
+                        Header.Builder()
+                            .setStartHeaderAction(Action.BACK)
+                            .setTitle("选择路线")
+                            .build()
+                    )
                     .setSingleList(rows)
                     .build()
             )
