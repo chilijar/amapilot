@@ -429,14 +429,13 @@ object CarUiGeometry {
     fun speedBadgeX(m: CarScreenMetrics): Int =
         (selfRailX(m) - SPEED_BADGE_RAIL_GAP - SPEED_BADGE_SIZE).coerceAtLeast(m.left)
 
-    /** 常态靠底钮对齐；右下角标识与车速环相交时，只把车速环上移。 */
+    /** 常态靠底钮对齐；左下角地图标识与车速环相交时，只把车速环上移。 */
     fun speedBadgeY(m: CarScreenMetrics, logoWidth: Int = 0, logoHeight: Int = 0): Int {
         val baseline = m.bottom - SELF_RAIL_BOTTOM
-        val logoLeft = m.width - logoWidth - LOGO_EDGE_MARGIN
+        val logoRight = LOGO_EDGE_MARGIN + logoWidth
         val logoTop = m.height - logoHeight - LOGO_EDGE_MARGIN
         val overlapsLogo = logoWidth > 0 && logoHeight > 0 &&
-            speedBadgeX(m) + SPEED_BADGE_SIZE + SPEED_BADGE_RAIL_GAP > logoLeft &&
-            speedBadgeX(m) < m.width - LOGO_EDGE_MARGIN
+            speedBadgeX(m) < logoRight + SPEED_BADGE_RAIL_GAP
         val bottom = if (overlapsLogo) minOf(baseline, logoTop - SPEED_BADGE_RAIL_GAP) else baseline
         return bottom - SPEED_BADGE_SIZE
     }
@@ -456,8 +455,12 @@ object CarUiGeometry {
     fun overviewPillX(m: CarScreenMetrics): Int =
         m.left + ((m.contentWidth - OVERVIEW_PILL_W) / 2).coerceAtLeast(EDGE_MARGIN)
 
-    fun overviewPillTop(m: CarScreenMetrics): Int =
-        (m.bottom - NAV_BTN_ROW_BOTTOM - OVERVIEW_PILL_H).coerceAtLeast(m.top)
+    fun overviewPillTop(m: CarScreenMetrics): Int {
+        val bottom = if (overviewPillX(m) + OVERVIEW_PILL_W + SPEED_BADGE_RAIL_GAP > speedBadgeX(m)) {
+            speedBadgeY(m) - SPEED_BADGE_RAIL_GAP
+        } else m.bottom - NAV_BTN_ROW_BOTTOM
+        return (bottom - OVERVIEW_PILL_H).coerceAtLeast(m.top)
+    }
 
     /** SDK 标识与表面边缘的默认留白；标识尺寸未就绪时使用保守估计。 */
     private const val LOGO_EDGE_MARGIN = 8

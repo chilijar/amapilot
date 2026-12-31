@@ -12,26 +12,22 @@ import android.util.Log
 import android.view.Surface
 import android.widget.FrameLayout
 import com.amap.api.maps.AMap
-import com.amap.api.maps.AMapOptions
 import com.amap.api.maps.CameraUpdateFactory
-import com.amap.api.maps.MapView
 import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.Marker
 import com.amap.api.maps.model.MarkerOptions
 import com.amap.api.maps.model.MyLocationStyle
-import com.amap.api.maps.model.Polyline
-import com.amap.api.maps.model.PolylineOptions
+import com.amap.api.navi.AMapNaviView
+import com.amap.api.navi.enums.AMapNaviViewShowMode
 import com.amapilot.map.carAwareGpsSource
 import com.amapilot.navigation.AutoZoom
 import com.amapilot.navigation.CruiseSession
 import com.amapilot.navigation.NaviSession
-import com.amapilot.navigation.RouteSmoothing
 import com.amapilot.navigation.USER_CAM_IDLE_MS
-import com.amapilot.navigation.cumulativeMeters
 import com.amapilot.navigation.arrowDescriptor
-import com.amapilot.navigation.pinDescriptor
 import com.amapilot.navigation.transparentDescriptor
+import com.amapilot.navigation.sdk.createCarSdkNaviView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,20 +37,8 @@ import kotlin.math.log2
 
 private const val TAG = "ClusterMapDisplay"
 
-/** 路线主线色（与主屏 [ROUTE_COLOR] 同值；主屏常量是文件私有）。
- *  纯字面量而非 [android.graphics.Color.rgb]：文件级初始化器会在 JVM 单测加载时执行，
- *  Color.* 无桩抛异常（见 ClusterMapDisplayTest）。 */
-private val ROUTE_COLOR = 0xFF1A73E8.toInt()
-private const val ROUTE_WIDTH_DP = 13f
-
-/** 仪表屏俯仰恒 0（正上俯视 2D 跟随，2026-12 用户定稿）：箭头是 billboard
- *  （[updateArrow]，无贴地透视诉求），小屏一瞥 2D 上下文比 3D 透视更实用
- *  （沿革：55° → 70° 拉齐主屏 → 定稿正上）。 */
-private const val CLUSTER_TILT = 0f
-
-/** 跟随 zoom 相对 [AutoZoom] 目标的整体回退（级）：正上 2D 一瞥要更宽上下文
- *  （viewScale 已让同 zoom 视野翻倍，再退一级半）。 */
-private const val CLUSTER_ZOOM_BACK = 1.5f
+/** 相对 [AutoZoom] 回退半级；仪表屏仍留有 2D 路线前方视野。 */
+private const val CLUSTER_ZOOM_BACK = 0.5f
 
 /** 空闲态缩放（导航/巡航走 [AutoZoom]）。 */
 private const val IDLE_ZOOM = 16f
@@ -81,19 +65,7 @@ internal fun clusterViewScale(surfaceW: Int, surfaceH: Int): Float {
     return maxOf((surfaceW / 800f).coerceIn(0.5f, 1f), surfaceW / 2048f, surfaceH / 2048f)
 }
 
-/**
- * 仪表板屏自绘管线（Cluster Display API，Car App API 6+）：宿主为仪表板显示屏派发
- * 独立 Surface，复用主屏的 VirtualDisplay + Presentation 通道挂**第二块**高德 MapView
- * （主屏 Presentation 本就是独立 MapView，与手机 MapHolder 互不共用）。
- *
- * 与主屏的差别：
- * - Only draws map tiles + current route + car arrow (quality standard NF-9; turn/lane info goes through `updateTrip`
- *   metadata rendered by the OEM themselves), **no Compose overlay layer attached**; host scale events apply to this map only;
- * - Visual density adaptive scaling [clusterViewScale] (width-anchored, see its KDoc)——small available regions shrink base map place names/POI to the
- *   main screen's look and feel; no traffic-color lines or route-selection layers;
- * - Rendering pause rules same as main screen (paused when phone is in foreground, to avoid multiple MapViews in the same process contending for the global rendering lock);
- * - Surface 热换走 VD.setSurface，Presentation/MapView 常驻；离屏绝不 onDestroy。
- */
+/** 独立仪表 Surface 与持久 VirtualDisplay；导航会话和宿主所有权由主屏管理。 */
 object ClusterMapDisplay {
 
     private var sharedVirtualDisplay: VirtualDisplay? = null
@@ -237,11 +209,7 @@ object ClusterMapDisplay {
     }
 }
 
-/**
- * 仪表板 Presentation：整屏 MapView（地图 + 路线 + 车箭头），2Hz 跟随刷新。
- * 位置源：导航 → [NaviSession.location]，巡航 → [CruiseSession.location]，空闲 → 系统 GPS
- * （经 SDK 定位层监听缓存，图标透明化，箭头自绘）。
- */
+/** 仪表地图：SDK 绘制导航路线与车标；巡航和空闲沿用本屏的定位相机。 */
 class ClusterMapPresentation(
     outerContext: Context,
     display: android.view.Display,
@@ -249,7 +217,7 @@ class ClusterMapPresentation(
 ) :
     android.app.Presentation(outerContext, display) {
 
-    private var mapView: MapView? = null
+    private var sdkView: AMapNaviView? = null
     private var aMap: AMap? = null
     private var surfaceAttachedAt = attachedAt
     private var firstFollowPending = true
@@ -258,22 +226,13 @@ class ClusterMapPresentation(
     @Volatile
     private var mapLoaded = false
 
-    /** Presentation dismiss 后延迟任务不得再挂 MapView。 */
+    /** Presentation dismiss 后延迟任务不得再挂 SDK view。 */
     private var deferredDead = false
 
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private var routePolyline: Polyline? = null
-    private var passedPolyline: Polyline? = null
-    private var routePoints = emptyList<LatLng>()
-    private var routeLats = DoubleArray(0)
-    private var routeLngs = DoubleArray(0)
-    private var routeRemaining = DoubleArray(0)
-    private var lastBoundary = -1.0
-    private var lastProgressAt = 0L
-    private var drawnBoundary = -1.0
-    private var destMarker: Marker? = null
+    private var sdkNavigating = false
     private var arrowMarker: Marker? = null
 
     /** 空闲态车位缓存（SDK 定位层回调）。 */
@@ -310,7 +269,6 @@ class ClusterMapPresentation(
     private var viewScale = 1f
 
     private val arrowIcon by lazy { arrowDescriptor(context, 1f / viewScale) }
-    private val pinIcon by lazy { pinDescriptor(context, 1f / viewScale) }
 
     /** 跟随节拍：2Hz 重解相机 + 箭头。 */
     private val followTick = object : Runnable {
@@ -331,176 +289,121 @@ class ClusterMapPresentation(
         }, CarBootPace.mapviewDelayMs(context))
     }
 
+    /** Mount the SDK view before waiting for its asynchronous map instance. */
     private fun initMapView(savedInstanceState: Bundle?, root: FrameLayout) {
-        val view = MapView(
-            context,
-            AMapOptions().logoPosition(AMapOptions.LOGO_POSITION_BOTTOM_RIGHT)
-        )
-        mapView = view
-        // 必须在 Presentation 窗口 attach 后再 onCreate（无 window 时真机引擎不 load）
-        view.onCreate(savedInstanceState)
-        forceSurfaceBelow(view)
-        // 模器不切连续渲染（主屏的冻帧对策）：仪表屏相机 2Hz 在动，按需重绘足够；
-        // 两块 MapView 连续渲染 + 双路编码会把模拟器 system_server 压死（实测 loadavg 35+）
-        val map = view.map
-        aMap = map
-        rendering = false
-        if (CarMapControl.phoneForeground) pauseRendering() else resumeRendering()
-        map.setOnMapLoadedListener {
-            mapLoaded = true
-            Log.i(TAG, "cluster SDK map loaded after ${SystemClock.elapsedRealtime() - surfaceAttachedAt}ms (warm=$warmSurface)")
-            applyMapDayNight()
-            redrawRoute()
-        }
-        runCatching {
-            map.uiSettings.isZoomControlsEnabled = false
-            map.uiSettings.isMyLocationButtonEnabled = false
-            map.uiSettings.isCompassEnabled = false
-            map.uiSettings.isScaleControlsEnabled = false
-        }
-        runCatching { map.setLocationSource(carAwareGpsSource(context)) }
-        map.myLocationStyle = MyLocationStyle()
-            .myLocationType(MyLocationStyle.LOCATION_TYPE_SHOW)
-            .myLocationIcon(transparentDescriptor(context))
-            .radiusFillColor(android.graphics.Color.TRANSPARENT)
-            .strokeColor(android.graphics.Color.TRANSPARENT)
-            .strokeWidth(0f)
-        map.isMyLocationEnabled = true
-        map.setOnMyLocationChangeListener { loc -> if (loc != null) lastFix = loc }
-        runCatching { map.isTrafficEnabled = true }
-        map.moveCamera(CameraUpdateFactory.zoomTo(IDLE_ZOOM))
-        // 视觉密度缩放（主屏 mapViewScale 同构自适应版）：1/scale 尺寸布局 + pivot(0,0)
-        // 缩放，小可用区把底图地名/POI 相对压回大屏观感（箭头/路线/锚点走补偿链不变）
+        val view = createCarSdkNaviView(context, cluster = true)
+        sdkView = view
         val dm = context.resources.displayMetrics
-        val scaled = dm.widthPixels > 0 && dm.heightPixels > 0
-        if (scaled) viewScale = clusterViewScale(dm.widthPixels, dm.heightPixels)
-        if (scaled) {
-            view.pivotX = 0f
-            view.pivotY = 0f
-            view.scaleX = viewScale
-            view.scaleY = viewScale
-        }
-        // 取景中心下移：车头朝上时多看前方（引擎像素 API，GL 表面 = 屏 / viewScale）
-        if (scaled) {
-            map.setPointToCenter(
-                (dm.widthPixels / 2 / viewScale).toInt(),
-                (dm.heightPixels * CAR_ANCHOR_Y_FRAC / viewScale).toInt()
-            )
-        }
-        root.addView(
-            view,
-            FrameLayout.LayoutParams(
-                if (scaled) (dm.widthPixels / viewScale).toInt() else -1,
-                if (scaled) (dm.heightPixels / viewScale).toInt() else -1
-            )
-        )
-        Log.i(TAG, "cluster viewScale=$viewScale (${dm.widthPixels}x${dm.heightPixels})")
-        scope.launch {
-            NaviSession.routePoints.collect {
-                runCatching { redrawRoute() }
-                    .onFailure { Log.e(TAG, "cluster redrawRoute failed", it) }
+        viewScale = clusterViewScale(dm.widthPixels, dm.heightPixels)
+        view.pivotX = 0f
+        view.pivotY = 0f
+        view.scaleX = viewScale
+        view.scaleY = viewScale
+        root.addView(view, FrameLayout.LayoutParams(
+            (dm.widthPixels / viewScale).toInt().takeIf { it > 0 } ?: -1,
+            (dm.heightPixels / viewScale).toInt().takeIf { it > 0 } ?: -1,
+        ))
+        view.onCreate(savedInstanceState)
+        view.onResume()
+        forceSurfaceBelow(view)
+        if (!ClusterMapDisplay.running || CarMapControl.phoneForeground) pauseRendering()
+        val deadline = SystemClock.elapsedRealtime() + 10_000L
+        handler.post(object : Runnable {
+            override fun run() {
+                val map = view.map
+                if (map != null) configureMap(view, map)
+                else if (SystemClock.elapsedRealtime() < deadline) handler.postDelayed(this, 100L)
+                else Log.e(TAG, "cluster AMapNaviView map unavailable")
             }
+        })
+    }
+
+    /** Configure the SDK map before its first frame, then start the shared-session observer. */
+    private fun configureMap(view: AMapNaviView, map: AMap) {
+        aMap = map
+        view.setTrafficLightsVisible(false)
+        view.setShowTrafficLightView(false)
+        view.setOnMapLoadedListener {
+            mapLoaded = true
+            Log.i(TAG, "cluster AMapNaviView loaded after ${SystemClock.elapsedRealtime() - surfaceAttachedAt}ms (warm=$warmSurface)")
+            applyMapDayNight()
+            followOnce()
         }
-        applyMapDayNight()
+        with(map.uiSettings) {
+            isZoomControlsEnabled = false
+            isMyLocationButtonEnabled = false
+            isCompassEnabled = false
+            isScaleControlsEnabled = false
+        }
+        map.isTrafficEnabled = true
+        map.moveCamera(CameraUpdateFactory.zoomTo(IDLE_ZOOM))
+        scope.launch { NaviSession.activeFlow.collect { applyNavigationMode(view, map, it) } }
         scope.launch { CarMapControl.carDarkMode.collect { applyMapDayNight() } }
         scope.launch { CarMapControl.dayNightTick.collect { applyMapDayNight() } }
         handler.postDelayed(followTick, FOLLOW_TICK_MS)
     }
 
+    /** Switch between SDK guidance and the cluster's idle/cruise position layer. */
+    private fun applyNavigationMode(view: AMapNaviView, map: AMap, active: Boolean) {
+        val wasNavigating = sdkNavigating
+        sdkNavigating = active
+        manualZoomUntilMs = 0L
+        firstFollowPending = true
+        val options = view.viewOptions
+        options.setAutoDrawRoute(active)
+        options.setAutoLockCar(false)
+        options.setCarBitmap(if (active) arrowIcon.bitmap else transparentDescriptor(context).bitmap)
+        view.setViewOptions(options)
+        // SDK 锁车会按道路调整俯仰；仪表保持正上 2D，由本屏相机跟随。
+        view.setShowMode(AMapNaviViewShowMode.SHOW_MODE_DEFAULT)
+        if (active) {
+            arrowMarker?.remove()
+            arrowMarker = null
+            map.isMyLocationEnabled = false
+        } else {
+            if (wasNavigating) map.clear()
+            map.setLocationSource(carAwareGpsSource(context))
+            map.myLocationStyle = MyLocationStyle()
+                .myLocationType(MyLocationStyle.LOCATION_TYPE_SHOW)
+                .myLocationIcon(transparentDescriptor(context))
+                .radiusFillColor(android.graphics.Color.TRANSPARENT)
+                .strokeColor(android.graphics.Color.TRANSPARENT)
+                .strokeWidth(0f)
+            map.setOnMyLocationChangeListener { loc -> if (loc != null) lastFix = loc }
+            map.isMyLocationEnabled = true
+        }
+        applyMapDayNight()
+        Log.i(TAG, "cluster renderer mode: ${if (active) "SDK navigation" else "idle/cruise"}")
+        followOnce()
+    }
+
     private fun applyMapDayNight() {
         val night = CarMapControl.resolveNight(context)
         runCatching {
-            aMap?.mapType = if (night) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
+            aMap?.mapType = when {
+                sdkNavigating && night -> AMap.MAP_TYPE_NAVI_NIGHT
+                sdkNavigating -> AMap.MAP_TYPE_NAVI
+                night -> AMap.MAP_TYPE_NIGHT
+                else -> AMap.MAP_TYPE_NORMAL
+            }
         }.onFailure { Log.w(TAG, "cluster applyMapDayNight failed", it) }
-    }
-
-    /** 路线主线 + 终点图钉（flow 驱动；导航结束 routePoints 置 null 自动清除）。 */
-    private fun redrawRoute() {
-        val a = aMap ?: return
-        routePolyline?.remove()
-        routePolyline = null
-        passedPolyline?.remove()
-        passedPolyline = null
-        lastBoundary = -1.0
-        drawnBoundary = -1.0
-        lastProgressAt = 0L
-        routePoints = emptyList()
-        destMarker?.remove()
-        destMarker = null
-        if (!NaviSession.isActive) return
-        val pts = NaviSession.routePoints.value.orEmpty()
-        if (pts.size < 2) return
-        routePoints = RouteSmoothing.smoothPoints(pts)
-        routeLats = DoubleArray(routePoints.size) { routePoints[it].latitude }
-        routeLngs = DoubleArray(routePoints.size) { routePoints[it].longitude }
-        val distance = cumulativeMeters(routePoints)
-        val totalDistance = distance.last()
-        routeRemaining = DoubleArray(distance.size) { totalDistance - distance[it] }
-        // 线宽走 GL 表面像素（= 屏上 px / viewScale）：dp 语义屏上恒定；
-        // 转角圆滑与主屏同源（RouteSmoothing）
-        val density = context.resources.displayMetrics.density
-        routePolyline = runCatching {
-            a.addPolyline(
-                PolylineOptions()
-                    .addAll(routePoints)
-                    .width(ROUTE_WIDTH_DP * density / viewScale)
-                    .color(ROUTE_COLOR).zIndex(10f)
-                    .lineJoinType(PolylineOptions.LineJoinType.LineJoinRound)
-                    .lineCapType(PolylineOptions.LineCapType.LineCapRound)
-            )
-        }.onFailure { Log.e(TAG, "cluster route polyline add failed", it) }.getOrNull()
-        destMarker = runCatching {
-            a.addMarker(
-                MarkerOptions().position(pts.last()).icon(pinIcon)
-                    .anchor(0.5f, 1f).zIndex(30f)
-            )
-        }.getOrNull()
-        Log.i(TAG, "cluster route drawn: ${pts.size} points")
-    }
-
-    /** Project the instrument arrow onto the same smoothed geometry as the blue line. */
-    private fun updatePassedRoute(map: AMap, fix: LatLng) {
-        if (routePoints.size < 2) return
-        val now = SystemClock.elapsedRealtime()
-        val dt = if (lastProgressAt == 0L) 0.0 else (now - lastProgressAt) / 1000.0
-        lastProgressAt = now
-        val projection = projectOnRoute(
-            routeLats, routeLngs, routeRemaining, fix.latitude, fix.longitude, lastBoundary,
-        ) ?: return
-        if (projection.second > GRAY_PROJ_MAX_OFFSET_M) return
-        lastBoundary = ratchetBoundary(lastBoundary, projection.first, dt)
-        if (drawnBoundary >= 0 && drawnBoundary - lastBoundary < 1.0) return
-        val points = passedRoutePoints(routePoints, routeRemaining, lastBoundary)
-        if (points.size < 2) return
-        val line = passedPolyline
-        if (line == null) {
-            passedPolyline = map.addPolyline(
-                PolylineOptions().addAll(points).color(PASSED_ROUTE_COLOR).zIndex(12f)
-                    .width(ROUTE_WIDTH_DP * context.resources.displayMetrics.density / viewScale)
-                    .lineJoinType(PolylineOptions.LineJoinType.LineJoinRound)
-                    .lineCapType(PolylineOptions.LineCapType.LineCapRound)
-            ) ?: return
-            Log.i(TAG, "cluster passed route drawn: ${points.size} points")
-        } else {
-            line.setPoints(points)
-        }
-        drawnBoundary = lastBoundary
     }
 
     /** 一拍跟随：解车位/航向/缩放 → 相机（车头向上）+ 箭头。 */
     private fun followOnce() {
         val map = aMap ?: return
         if (!mapLoaded || !rendering) return
-        val navi = NaviSession.isActive
+        val navi = sdkNavigating
         val cruise = CruiseSession.isActive
         val loc = when {
-            navi -> NaviSession.location.value
+            navi -> NaviSession.currentLocation()
             cruise -> CruiseSession.currentLocation()
             else -> null
         }
         val fix = loc?.coord?.let { LatLng(it.latitude, it.longitude) }
-            ?: lastFix?.let { LatLng(it.latitude, it.longitude) }
-            ?: return
+            ?: if (navi) NaviSession.routePoints.value?.firstOrNull()
+            else lastFix?.let { LatLng(it.latitude, it.longitude) }
+        if (fix == null) return
         val speedKmh = when {
             navi -> NaviSession.state.value.speedKmh.toFloat()
             cruise -> CruiseSession.state.value.speedKmh.toFloat()
@@ -519,25 +422,28 @@ class ClusterMapPresentation(
         // 速度档位推进（与主屏同源 GearBox；各屏独立实例，会话级状态）
         val now = SystemClock.elapsedRealtime()
         val gear = gearBox.update(speedKmh, now)
-        // 目标整体回退一级半：正上 2D 一瞥要更宽的上下文
         val target = (if (navi || cruise)
             AutoZoom.target(speedKmh, maneuverRemain, AutoZoom.GEAR_DIVE[gear])
         else IDLE_ZOOM) -
             CLUSTER_ZOOM_BACK
         val zoom = if (now < manualZoomUntilMs) manualZoomTarget
             else AutoZoom.approach(map.cameraPosition.zoom, target)
+        val view = sdkView ?: return
+        if (view.width > 0 && view.height > 0 && firstFollowPending) {
+            map.setPointToCenter(view.width / 2, (view.height * CAR_ANCHOR_Y_FRAC).toInt())
+        }
+        map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition(fix, zoom, 0f, lastBearing)))
+        if (!navi || loc?.coord == null) {
+            updateArrow(map, fix.latitude, fix.longitude, lastBearing, lastBearing)
+        } else if (arrowMarker != null) {
+            arrowMarker?.remove()
+            arrowMarker = null
+        }
         diag(navi, cruise, map, fix, loc != null)
-        map.moveCamera(
-            CameraUpdateFactory.newCameraPosition(
-                CameraPosition(fix, zoom, CLUSTER_TILT, lastBearing)
-            )
-        )
-        if (navi && loc?.coord != null) updatePassedRoute(map, fix)
-        updateArrow(map, fix.latitude, fix.longitude, lastBearing, lastBearing)
         if (firstFollowPending) {
             firstFollowPending = false
             Log.i(TAG, "cluster first follow update after ${SystemClock.elapsedRealtime() - surfaceAttachedAt}ms " +
-                "(warm=$warmSurface navi=$navi route=${routePolyline != null})")
+                "(warm=$warmSurface sdkNavi=$navi)")
         }
     }
 
@@ -582,13 +488,10 @@ class ClusterMapPresentation(
         deferredDead = true
         handler.removeCallbacksAndMessages(null)
         scope.cancel()
-        routePolyline = null
-        passedPolyline = null
-        destMarker = null
         arrowMarker = null
         // 离屏绝不 onDestroy（引擎重建极慢）：仅暂停渲染
-        runCatching { mapView?.onPause() }
-        mapView = null
+        runCatching { sdkView?.onPause() }
+        sdkView = null
         aMap = null
         Log.i(TAG, "ClusterMapPresentation dismissed @${System.identityHashCode(this)}")
         super.dismiss()
@@ -615,14 +518,14 @@ class ClusterMapPresentation(
     fun pauseRendering() {
         if (!rendering) return
         rendering = false
-        runCatching { mapView?.onPause() }
+        runCatching { sdkView?.onPause() }
         Log.i(TAG, "cluster map rendering paused")
     }
 
     fun resumeRendering() {
-        if (rendering) return
+        if (rendering || !ClusterMapDisplay.running) return
         rendering = true
-        runCatching { mapView?.onResume() }
+        runCatching { sdkView?.onResume() }
         Log.i(TAG, "cluster map rendering resumed")
     }
 }

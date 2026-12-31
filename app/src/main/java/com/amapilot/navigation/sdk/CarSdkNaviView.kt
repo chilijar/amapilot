@@ -9,13 +9,13 @@ import com.amap.api.navi.model.RouteOverlayOptions
 import com.amapilot.settings.Prefs
 
 /** Creates the car renderer. Route calculation and navigation remain owned by NaviSession. */
-internal fun createCarSdkNaviView(context: Context): AMapNaviView {
+internal fun createCarSdkNaviView(context: Context, cluster: Boolean = false): AMapNaviView {
     val transparent = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
     val passed = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
         eraseColor(Color.rgb(0x9F, 0xB3, 0xC4))
     }
     val car = com.amapilot.navigation.arrowDescriptor(context).bitmap
-    val cameraOn = Prefs.isVoiceCameraEnabled(context)
+    val cameraOn = !cluster && Prefs.isVoiceCameraEnabled(context)
     val options = AMapNaviViewOptions().apply {
         setLayoutVisible(false)
         setCarBitmap(car)
@@ -30,6 +30,7 @@ internal fun createCarSdkNaviView(context: Context): AMapNaviView {
         setAutoZoomRange(12.7f, 19f)
         setAutoDisplayOverview(false)
         setAutoLockCar(false)
+        if (cluster) setNaviArrowVisible(false)
         setAfterRouteAutoGray(true)
         setCameraBubbleShow(cameraOn)
         if (!cameraOn) {

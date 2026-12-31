@@ -140,7 +140,9 @@ class CarUiGeometryTest {
 
     @Test
     fun speedBadgeAvoidsLogoOnlyWhenTheirBoundsOverlap() {
-        assertEquals(304, g.speedBadgeY(ref, logoWidth = 130, logoHeight = 24))
+        assertEquals(328, g.speedBadgeY(ref, logoWidth = 130, logoHeight = 24))
+        val narrow = CarScreenMetrics(280, 400)
+        assertEquals(304, g.speedBadgeY(narrow, logoWidth = 130, logoHeight = 24))
         assertTrue(g.speedBadgeFits(ref, logoWidth = 130, logoHeight = 24))
         assertEquals(g.speedBadgeY(hostSplit), g.speedBadgeY(hostSplit, 130, 24))
         val portraitWithMediaCard = CarScreenMetrics(700, 1190, insetBottom = 208)
