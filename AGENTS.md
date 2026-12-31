@@ -227,11 +227,18 @@ app/src/main/java/com/amapilot/
   （`routePoints.first()` = 最近可信车位，算路时刚过 60s/精度门控）——底图+路线
   立即可见，锁武装后引擎首定位无缝接管（起点≈车位跳变微小）；②configureSdkMap
   mapLoaded 翻转即调 syncSdkCamera；③ticker 在 `navi && coord==null` 时 250ms 幂等
-  重试（`CarMapControl.retrySdkCamera`）。模拟器实证：EMULATOR 引擎首定位延迟
-  窗口内（navi fix 未到、liveFollowFix 全空）锁已在路线起点武装（日志
-  `SDK camera mode=FOLLOW` 早于首 fix 8s），行驶全程探针静默。手机端本就
-  lastKnown 种子（maxAge 不限 + 40m 精度门控）无此问题。真车回归点：地库启动
-  后底图+路线即时可见、出库首定位时锁车接管无白屏窗口。
+  重试（`CarMapControl.retrySdkCamera`）。**占位车标**（`pendingCarMarker`）：无 fix
+  窗口在 SDK 视图 map 上自绘 billboard 箭头（`sdkArrowIcon` = 与 setCarBitmap 同尺
+  寸；zIndex 999；朝向 = 路线首段行进方向 `routeDepartureBearing`，billboard 屏幕
+  角 = 朝向 − 相机 bearing）——自绘时代「箭头持续显示」语义的回归；首 fix 到达由
+  moveCamera 移除（真车标同帧交接）、停导航清除；SDK 车标由引擎定位流驱动无注入
+  口（setExtraGPSData 仅巡航，TBT 不可注入）是此占位存在的原因。模拟器实证：相机
+  种子/重试/武装链全过（EMULATOR 引擎首 fix 延迟窗口内 `SDK camera mode=FOLLOW`
+  早于首 fix 8s，行驶全程探针静默）；liveFix 非空时正确跳过标记。**占位标记的
+  创建/清除分支未在模拟器跑通**——`geo fix` 使系统 GPS 恒新鲜（liveFix 永非空）、
+  关定位又饿死算路起点（60s 窗），无 fix 窗无法在模拟器构造；真车地库回归时看
+  logcat `pending car marker at` → `cleared by first fix` 全链。手机端本就
+  lastKnown 种子（maxAge 不限 + 40m 精度门控）无白屏问题。
   旧入口 `AmapNaviPage.showRouteActivity` + `AmapNaviParams` +
   `setNeedCalculateRouteWhenPresent(false)` 仍有效（备用 `NavigationLauncher`）；
   其 `INaviInfoCallback.getCustomNaviView/getCustomNaviBottomView` 注入的是 SDK

@@ -1096,6 +1096,12 @@ class CarMapPresentation(
     private var sdkOverviewFitAtMs = 0L
     private var sdkFollowProbeAtMs = 0L
     private var sdkFollowDivergeSinceMs = 0L
+    /** 地库/隧道无 fix 窗口的占位车标（引擎定位流到达即移除，SDK 真车标接管）。 */
+    private var pendingCarMarker: Marker? = null
+
+    /** SDK 视图（mapViewScale=1）上的箭头图标：与 SDK 车标 setCarBitmap 同尺寸。
+     *  [arrowIcon] 是 idle MapView 的 0.6 缩放补偿版，用在 SDK 视图会显大。 */
+    private val sdkArrowIcon by lazy { com.amapilot.navigation.arrowDescriptor(context) }
     private var indoorMap: CarIndoorMap? = null
     private var indoorVisible = false
     private var indoorBuildingId: String? = null
@@ -1157,7 +1163,8 @@ class CarMapPresentation(
                 // 无 fix 不驱动相机 → 相机停在 SDK 默认位 = 白屏，直到露天首定位。
                 // 种子回退到算路起点（= 最近可信车位：算路时刚过 60s/精度门控），
                 // 底图+路线立即可见；锁武装后由引擎首定位无缝接管（起点≈车位）。
-                val seed = liveFollowFix()?.let { LatLng(it.lat, it.lng) }
+                val liveFix = liveFollowFix()
+                val seed = liveFix?.let { LatLng(it.lat, it.lng) }
                     ?: NaviSession.routePoints.value?.firstOrNull()
                     ?: run {
                         Log.d(TAG, "SDK camera mode=$mode waiting for live fix")
@@ -1189,9 +1196,68 @@ class CarMapPresentation(
                 appliedSdkZoom = null
                 pendingSdkZoom = null
                 pendingSdkZoomSinceMs = 0L
+                // 地库占位车标：SDK 车标只在引擎有定位流时渲染，无 fix 的窗口期用
+                // 自绘 marker 在种子位给出「车在此」的低精度显示（自绘时代语义，
+                // 位置源同为算路起点）。首 fix 到达由 moveCamera 移除、真车标同帧
+                // 接管；模式切换重进本分支时同步位置与朝向（相机 bearing 可能已变）。
+                if (liveFix == null) ensurePendingCarMarker(map, seed)
             }
         }
         Log.i(TAG, "SDK camera mode=$mode")
+    }
+
+    /** 地库/隧道无 fix 窗口的占位车标（billboard：屏幕角 = 航向 − cameraBearing，
+     *  与 SDK 车标同形态）。朝向取路线首段行进方向——无定位时唯一诚实的方向线索。 */
+    private fun ensurePendingCarMarker(
+        map: com.amap.api.maps.AMap,
+        seed: LatLng,
+    ) {
+        Log.d(TAG, "ensurePendingCarMarker seed=(${seed.latitude},${seed.longitude}) existing=${pendingCarMarker != null}")
+        val camBearing = runCatching { map.cameraPosition?.bearing }.getOrNull() ?: 0f
+        val angle = (routeDepartureBearing() - camBearing + 360f) % 360f
+        val existing = pendingCarMarker
+        if (existing != null) {
+            runCatching {
+                existing.position = seed
+                existing.rotateAngle = angle
+            }
+            return
+        }
+        runCatching {
+            pendingCarMarker = map.addMarker(
+                MarkerOptions().position(seed).icon(sdkArrowIcon)
+                    .anchor(0.5f, 0.5f)
+                    .zIndex(999f)
+                    .rotateAngle(angle)
+            )
+            Log.i(
+                TAG,
+                "pending car marker at (${seed.latitude},${seed.longitude}) rot=${angle.toInt()}"
+            )
+        }.onFailure { Log.w(TAG, "pending car marker failed", it) }
+    }
+
+    /** 占位车标清理：首 fix（真车标由 SDK 渲染）/ 停止导航时调用。 */
+    private fun removePendingCarMarker() {
+        pendingCarMarker?.let { runCatching { it.remove() } }
+        pendingCarMarker = null
+    }
+
+    /** 路线首段行进方向（度，正北起顺时针）：占位车标的朝向来源。 */
+    private fun routeDepartureBearing(): Float {
+        val pts = NaviSession.routePoints.value ?: return 0f
+        if (pts.size < 2) return 0f
+        val from = pts.first()
+        val to = pts.drop(1).firstOrNull {
+            it.latitude != from.latitude || it.longitude != from.longitude
+        } ?: return 0f
+        val lat1 = Math.toRadians(from.latitude)
+        val lat2 = Math.toRadians(to.latitude)
+        val dLng = Math.toRadians(to.longitude - from.longitude)
+        val y = kotlin.math.sin(dLng) * kotlin.math.cos(lat2)
+        val x = kotlin.math.cos(lat1) * kotlin.math.sin(lat2) -
+            kotlin.math.sin(lat1) * kotlin.math.cos(lat2) * kotlin.math.cos(dLng)
+        return ((Math.toDegrees(kotlin.math.atan2(y, x)) + 360.0) % 360.0).toFloat()
     }
 
     /** SDK 跟随健康探针：锁健康时车位屏幕坐标恒在锚点（±锁动画滞后）；箭头脱离
@@ -1644,6 +1710,7 @@ class CarMapPresentation(
                 if (active) {
                     arrowMarker?.isVisible = false
                 } else {
+                    removePendingCarMarker()
                     clearStoppedSdkRoute(map)
                     arrowMarker = null
                     map.setLocationSource(carAwareGpsSource(context))
@@ -2110,6 +2177,11 @@ class CarMapPresentation(
         lastLng = longitude
         if (!mapLoaded) return
         if (sdkNaviView != null && NaviSession.isActive) {
+            // 首 fix 到达：清占位车标，SDK 真车标随即渲染（同帧交接）
+            if (pendingCarMarker != null && latitude != 0.0 && longitude != 0.0) {
+                removePendingCarMarker()
+                Log.i(TAG, "pending car marker cleared by first fix")
+            }
             resumeFollowIfIdle(now)
             if (manualZoomUntilMs != 0L && now >= manualZoomUntilMs) {
                 manualZoomUntilMs = 0L
