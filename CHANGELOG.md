@@ -7,6 +7,39 @@
 > 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
 > 每次发版前先在文件顶部写好新版本的一段，再打 tag。
 
+## [0.31.4] - 2026-12-31
+
+### Added
+
+- A placeholder car marker during the no-fix window when navigation starts
+  without GPS (underground garage, tunnel): base map, route, and a car arrow
+  at the route origin are visible immediately, and the SDK's own marker takes
+  over in the same frame the first engine fix arrives.
+
+### Fixed
+
+- Starting navigation in a garage no longer leaves the car screen blank until
+  the first outdoor GPS fix. With no engine location the camera is now seeded
+  at the route origin (the freshest trusted position, freshly qualified at
+  planning time) and the lock is armed without waiting for a live fix; the
+  engine's first fix takes over seamlessly. The phone screen already showed
+  the last-known position and is unaffected.
+- A silently dropped SDK camera lock now self-heals. The navigation ticker
+  probes the vehicle's screen position against the lock anchor once per
+  second and re-arms the lock after a sustained divergence, so the car marker
+  can no longer advance off-screen while the camera stays behind. The phone
+  screen re-asserts its camera lock once the map finishes loading.
+- Car route planning waits up to 30 seconds instead of 12 before reporting
+  "no route found": slow engines (first calculations can exceed 15 seconds)
+  produced false failures while the progress pill was still showing.
+
+Pending real-device validation: a garage start should show map, route, and
+the placeholder marker, with "pending car marker at" followed by "cleared
+by first fix" in logcat; the follow-health probe should stay silent during
+normal driving (repeated "SDK follow diverged" warnings would indicate a
+recurring lock loss); engine warm-up duration and scrim pacing from 0.31.2
+remain open.
+
 ## [0.31.3] - 2026-12-31
 
 ### Fixed
