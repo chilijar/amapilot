@@ -32,6 +32,10 @@
 - Car route planning waits up to 30 seconds instead of 12 before reporting
   "no route found": slow engines (first calculations can exceed 15 seconds)
   produced false failures while the progress pill was still showing.
+- The car route selection screen now exposes a header back button. Pure
+  touchscreen head units have no host back affordance, so cancelling route
+  selection was impossible without one; rotary users trade one extra focus
+  step before the first route row.
 
 Pending real-device validation: a garage start should show map, route, and
 the placeholder marker, with "pending car marker at" followed by "cleared
