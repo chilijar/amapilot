@@ -714,6 +714,18 @@ app/src/main/java/com/amapilot/
     只回到起点、随后停发（`startGPS ready=false`），`emu-drive-route.py` 的注入只到
     系统 GPS 层（`LocFix mapLayer` 正常移动）。原因未定位；需要可控车速/停车的回归
     改用 EMULATOR 模式 + 下面的速度/暂停旋钮。
+14. **Release 构建挂死（2026-12-30 v0.31.3 实录，已修勿回退）**：tag 推送后 Actions
+    构建挂 15~21 分钟只能手动取消（正常全程 ≤6min）。根因 = `fetch-amap-sdk.sh` 的
+    curl 无任何超时（连 `--connect-timeout` 都没有），SDK cache miss 时 99MB 官网 zip
+    跨太平洋传输降速/停滞 = 无限等待；代码 delta 是纯 Kotlin 小改不可能拖慢构建 3 倍
+    （先排除这层再查网络）。已三层加固：①curl `--connect-timeout/--speed-limit
+    --speed-time/--max-time/--retry-all-errors`（断流 90s<100KB/s 即杀并重掷路由）；
+    ②release/CI/primer 工作流 `timeout-minutes`（挂死变成可感知失败）；③新增
+    `sdk-cache-primer.yml` 每日在 main 作用域重建/保活 SDK 缓存——tag 推送只能
+    restore 到 main 作用域缓存，此前无任何东西刷新它（CI 只走 PR/手动）；save 职责
+    收敛到 primer 单点，`setup-sdk` 改 cache/restore-only（tag 作用域 save 是进 10GB
+    LRU 的死缓存）。判读注意：run 日志网页版要登录，无 token 时看不了步骤级日志，
+    只能靠 job 时长 + 本地复现推理。
 
 ## 构建与调试环境
 

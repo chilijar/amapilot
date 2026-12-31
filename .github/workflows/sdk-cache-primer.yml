@@ -1,0 +1,56 @@
+name: SDK Cache Primer
+
+# 高德 SDK 缓存（amap-sdk-<md5>）的唯一保存方：
+#  - tag 推送的 release 构建只能 restore 到 main 作用域的缓存（tag 作用域互不可见），
+#    缓存一旦被逐出（10GB LRU / 7 天未访问）就得现场下载 99MB；
+#    2026-12-30 v0.31.3 两次 release 构建各挂 15~21 分钟即此路径 + 跨太平洋传输停滞。
+#  - 本工作流跑在 main（schedule 触发 GITHUB_REF=refs/heads/main），miss 时下载并
+#    save 成 main 作用域缓存，restore 命中即刷新「最后访问」保活。
+#  - fetch 脚本对命中路径零网络访问；官网 zip 若已换包（URL 无版本号），md5 pin
+#    校验保证构建永远用锁定版本，rotation 只影响手动升级流程。
+
+on:
+  schedule:
+    # 每日 UTC 01:17（避开整点 cron 洪峰）；北京 09:17
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+  # main 每次推送立即预热一次（幂等、命中时 ~1min）：缓存 key 变更（SDK 升级）
+  # 后的重建、以及被逐出后的即时恢复都靠它，不必等次日 cron
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  prime:
+    name: Prime AMap SDK cache on main
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Restore AMap SDK cache
+        id: sdk_cache
+        uses: actions/cache/restore@v4
+        with:
+          # 与 .github/actions/setup-sdk/action.yml 的 key 保持同步
+          key: amap-sdk-66bb15c096b1527609a8d1580d8ec760
+          path: |
+            app/libs
+            app/src/main/jniLibs/arm64-v8a
+
+      - name: Fetch SDK (idempotent)
+        shell: bash
+        run: ./scripts/fetch-amap-sdk.sh
+
+      - name: Save cache (main scope)
+        # 命中时跳过 save（restore 本身已刷新保活），miss 时落到 main 作用域
+        if: steps.sdk_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: amap-sdk-66bb15c096b1527609a8d1580d8ec760
+          path: |
+            app/libs
+            app/src/main/jniLibs/arm64-v8a

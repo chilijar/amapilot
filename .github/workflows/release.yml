@@ -24,6 +24,9 @@ jobs:
     # 手动运行且填了 release_tag = 只补填 Release 说明，不重新构建
     if: github.event_name == 'push' || inputs.release_tag == ''
     runs-on: ubuntu-latest
+    # 挂死保险丝（2026-12-30 v0.31.3 两次构建挂 15~21 分钟被手动取消）：正常
+    # 构建 ≤6min；冷缓存 + 慢下载最坏 ~35min。超时 = 可感知的失败而非 6h 挂死
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -117,6 +120,7 @@ jobs:
     # （tag 指向的提交里还没有这段日志时用）
     if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4

@@ -62,7 +62,18 @@ fi
 
 echo "AMap SDK: 下载 $ZIP_URL"
 ZIP="$TMP/amap_sdk.zip"
-curl -fsSL --retry 3 -o "$ZIP" "$ZIP_URL"
+# 下载护栏（2026-12-30 v0.31.3 两次 release 构建各挂 15~21 分钟被手动取消的根因：
+# curl 无超时 + 跨太平洋传输降速/停滞 = 无限等待，Actions 默认 6h 超时前永远不返回）：
+#   --connect-timeout  连接建立阶段硬超时
+#   --speed-limit/--speed-time  断流检测：连续 90s < 100KB/s 视为僵尸传输直接中止
+#   --max-time  单次尝试整体硬帽（99MB @ ≥100KB/s ≈ 17min，30min 帽余量充足）
+#   --retry-all-errors  速度中止（exit 28）与 CDN 5xx 都计入重试——重连即重掷路由
+curl -fsSL \
+  --connect-timeout 20 \
+  --speed-limit 102400 --speed-time 90 \
+  --max-time 1800 \
+  --retry 3 --retry-all-errors --retry-delay 5 \
+  -o "$ZIP" "$ZIP_URL"
 
 ACTUAL_ZIP_MD5="$(md5sum "$ZIP" | awk '{print $1}')"
 if [ "$ACTUAL_ZIP_MD5" != "$EXPECTED_ZIP_MD5" ]; then
