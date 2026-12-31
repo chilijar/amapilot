@@ -662,6 +662,11 @@ app/src/main/java/com/amapilot/
 - 命名：类 PascalCase、函数 camelCase、常量 UPPER_SNAKE_CASE、资源 snake_case。
 - 提交：Conventional Commits（`type(scope): description`，英语）。**用户未明确要求时
   不创建/推送 tag**（release 由 `v*` tag 驱动）。
+- **仅文档/CI 类修改（CHANGELOG 补记、AGENTS.md、工作流脚本）直接提交 main 即可，
+  不为此刷新 tag**——tag 重推会触发 4~5min 完整重建。已发版本若要补齐 Release 说明，
+  走 Actions 手动运行 Release Build 并填 `release_tag`（notes 任务只改说明不重建）；
+  tag 重推只在产物本身需要更新时使用（`action-gh-release` 对已存在 Release 只换产物
+  不更新说明，build 任务已加 `gh release edit` 无条件同步——2026-12-31 实证）。
 - **Release 说明 = `CHANGELOG.md` 对应版本段**（0.28.0 起英文书写，位于文件顶部）：
   发版前先在 CHANGELOG.md 顶部写好新版本的一段（Added / Changed / Fixed，必要时列出
   待真车验证项），与升版本号一起提交，再打 tag。`release.yml` 推送 tag 后经
