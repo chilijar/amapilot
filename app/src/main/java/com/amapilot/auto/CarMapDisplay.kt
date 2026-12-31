@@ -712,6 +712,13 @@ object CarMapControl {
         else presentation?.syncSdkCamera()
     }
 
+    /** 无 fix 导航态的 SDK 相机武装重试（地库/隧道启动导航的白屏根因：ticker
+     *  无定位不驱动相机，activeFlow 首调又早于 mapLoaded）。幂等——已武装早退；
+     *  武装种子在无活定位时回退算路起点，底图+路线立即可见。 */
+    fun retrySdkCamera() {
+        presentation?.syncSdkCamera()
+    }
+
     /** 全览态回标准取景：重新按剩余路线取景（OVERVIEW 拖偏后 toggle 回正；
      *  模式保持全览，不退出）。 */
     fun refitOverview() {
@@ -1145,23 +1152,29 @@ class CarMapPresentation(
                     )
                     return
                 }
-                val fix = liveFollowFix() ?: run {
-                    Log.d(TAG, "SDK camera mode=$mode waiting for live fix")
-                    return
-                }
+                // 地库/隧道启动导航（2026-12-31 真车实录）：引擎无定位，
+                // liveFollowFix 三级回退全部落空（freshness 窗口仅 5s），且 ticker
+                // 无 fix 不驱动相机 → 相机停在 SDK 默认位 = 白屏，直到露天首定位。
+                // 种子回退到算路起点（= 最近可信车位：算路时刚过 60s/精度门控），
+                // 底图+路线立即可见；锁武装后由引擎首定位无缝接管（起点≈车位）。
+                val seed = liveFollowFix()?.let { LatLng(it.lat, it.lng) }
+                    ?: NaviSession.routePoints.value?.firstOrNull()
+                    ?: run {
+                        Log.d(TAG, "SDK camera mode=$mode waiting for live fix")
+                        return
+                    }
                 val map = view.map ?: run {
                     Log.d(TAG, "SDK camera mode=$mode waiting for map")
                     return
                 }
                 // displayOverview() moves the SDK camera away from the vehicle. Seed it back at
-                // the live fix before asking the navigation renderer to resume its lock; otherwise
-                // the first lock frame can retain the overview target and leave the car off-screen.
+                // (the live fix, or the route origin in a garage) before asking the navigation
+                // renderer to resume its lock; otherwise the first lock frame can retain the
+                // overview target and leave the car off-screen.
                 val zoom = appliedSdkZoom?.toFloat() ?: 16f
                 runCatching {
                     map.moveCamera(
-                        com.amap.api.maps.CameraUpdateFactory.newLatLngZoom(
-                            com.amap.api.maps.model.LatLng(fix.lat, fix.lng), zoom
-                        )
+                        com.amap.api.maps.CameraUpdateFactory.newLatLngZoom(seed, zoom)
                     )
                 }.onFailure { Log.w(TAG, "SDK camera reseed failed", it) }
                 sdkCameraMode = mode
@@ -1523,6 +1536,9 @@ class CarMapPresentation(
             updateLogoSize()
             mapLoaded = true
             Log.i(TAG, "AMap engine loaded (car display) after ${SystemClock.elapsedRealtime() - surfaceReceivedAt}ms")
+            // 地图就绪即尝试武装 SDK 相机（地库无 fix 时 ticker 不会驱动——
+            // activeFlow 首调早于 mapLoaded 的那次早退后就无人重试）
+            syncSdkCamera()
             // 取景中心对齐可见区（副窗口态下不是表面中心）
             applyViewportCenter(CarMapControl.metrics.value)
             // 首帧定位：会话位置/系统 lastKnown(GCJ) 兜底，消灭"先北京默认中心再跳回"

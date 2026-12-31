@@ -219,6 +219,19 @@ app/src/main/java/com/amapilot/
   是否被跳过）。渲染暂停（surface 断开/手机前台）相机合法冻结不判。手机端对齐：
   `mapReady` 翻转后重发一次 `setCameraMode`（构造期 recoverLockMode 可能被未就绪
   的 map 吞掉——进场武装一次性的残余缺口）。
+  ⑰**地库/隧道启动导航白屏（2026-12-31 真车实录，已修）**：无 GPS 环境 startNavi
+  → 引擎无定位流 → ①车标不渲染；②ticker `coord==null` 不驱动 moveCamera；
+  ③`liveFollowFix` 三级回退 freshness 窗口仅 5s 全空；④activeFlow 首调
+  syncSdkCamera 又早于 mapLoaded 早退——四路合围 = SDK 相机停在默认位 = 白屏，
+  直到露天首定位才见地图。修复三层：①`syncSdkCamera` 种子回退**算路起点**
+  （`routePoints.first()` = 最近可信车位，算路时刚过 60s/精度门控）——底图+路线
+  立即可见，锁武装后引擎首定位无缝接管（起点≈车位跳变微小）；②configureSdkMap
+  mapLoaded 翻转即调 syncSdkCamera；③ticker 在 `navi && coord==null` 时 250ms 幂等
+  重试（`CarMapControl.retrySdkCamera`）。模拟器实证：EMULATOR 引擎首定位延迟
+  窗口内（navi fix 未到、liveFollowFix 全空）锁已在路线起点武装（日志
+  `SDK camera mode=FOLLOW` 早于首 fix 8s），行驶全程探针静默。手机端本就
+  lastKnown 种子（maxAge 不限 + 40m 精度门控）无此问题。真车回归点：地库启动
+  后底图+路线即时可见、出库首定位时锁车接管无白屏窗口。
   旧入口 `AmapNaviPage.showRouteActivity` + `AmapNaviParams` +
   `setNeedCalculateRouteWhenPresent(false)` 仍有效（备用 `NavigationLauncher`）；
   其 `INaviInfoCallback.getCustomNaviView/getCustomNaviBottomView` 注入的是 SDK

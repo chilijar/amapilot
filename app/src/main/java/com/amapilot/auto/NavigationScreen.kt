@@ -192,6 +192,12 @@ class NavigationScreen(carContext: CarContext) : Screen(carContext) {
             // 相机跟随（3D）：导航看 NaviSession，巡航看 CruiseSession；
             val loc = if (navi) NaviSession.location.value else CruiseSession.currentLocation()
             val coord = loc?.coord
+            if (navi && coord == null) {
+                // 地库/隧道：引擎无 fix → moveCamera 不驱动 → SDK 相机无人武装
+                //（activeFlow 首调早于 mapLoaded 早退）。幂等重试：有活定位按定位
+                // 种子，否则回退算路起点——底图+路线可见，首定位无缝接管。
+                CarMapControl.retrySdkCamera()
+            }
             if (cruise && !navi && coord == null) smoothValid = false
             if (coord != null) {
                 // 速度取归一化状态流（km/h）；AMapNaviLocation.speed 单位混杂不可用
