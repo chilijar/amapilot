@@ -55,7 +55,9 @@ object CarRouteStarter {
             Log.i("CarRouteStarter", "route origin (${origin.source}): ${origin.point} wait=${locatedAt - begin}ms")
             val engine = AMapNavi.getInstance(ctx)
             val strategy = Prefs.routeStrategyInt(ctx)
-            val group = withTimeoutOrNull(12_000L) {
+            // 30s：引擎冷启动/慢设备首次算路实测可达 15s+（模拟器转译环境），
+            // 12s 会在慢引擎上误报「未找到可导航路线」；等待期间 pill 显示算路中。
+            val group = withTimeoutOrNull(30_000L) {
                 engine.previewDriveRoutes(origin.point, dest, emptyList(), strategy)
             }
             val calculatedAt = SystemClock.elapsedRealtime()

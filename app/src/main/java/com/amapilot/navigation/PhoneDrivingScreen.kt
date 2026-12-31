@@ -821,7 +821,10 @@ private fun PhoneSdkNavigationScreen(
             viewHost = null
         }
     }
-    LaunchedEffect(cameraMode) { viewHost?.setCameraMode(cameraMode) }
+    // setCameraMode 兼任进场武装兜底：构造期发出时引擎 map 可能尚未就绪（SDK 内部
+    // 排队或丢弃，锁未武装 = 箭头随首定位前移而镜头留在种子位）。mapReady 翻转后
+    // 按当前模式重发一次——与车机 syncSdkCamera 的 mapLoaded 门控同语义。
+    LaunchedEffect(cameraMode, mapReady) { viewHost?.setCameraMode(cameraMode) }
     // 昼夜热切换：SDK 视图 mapType 随 uiMode 更新（原自绘版同语义，迁移时曾丢失）
     LaunchedEffect(isNight) {
         viewHost?.view?.map?.mapType =

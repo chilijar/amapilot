@@ -208,6 +208,17 @@ app/src/main/java/com/amapilot/
   ⑮EMULATOR 高速稳定性：恒速 90 无切换跑穿三元桥→T3 ~20km 全程不冻（速度切换
   疑似城市路线冻结诱因，长途回归用恒速）；info 流慢热实测可达 ~4min（期间卡片
   零值，勿误判接线失败；loc 流通常先到）。
+  ⑯**SDK 锁车失效 = follow 健康探针自愈（2026-12-31 加固，`sdkFollowHealthProbe`）**：
+  v0.31.3 修掉已知打断源（进场竞态：`syncSdkCamera` 的 mapLoaded+初始定位+视口稳定
+  三闸、2s settle + 1.5s zoom dwell、锚点 8px 死区；全览回跟随先 re-seed 相机再
+  recoverLockMode），但 SDK 锁对外部相机 poke 的脆弱性无法穷举——探针兜底：ticker
+  SDK 分支每 1s 把车位投影到表面坐标对照锁车锚点（`lastCenterX/Y`），偏差 ≥150px
+  （远大于锁动画滞后 ~10px）持续 5s 判锁失效，重发 `setAutoLockCar(true)+
+  recoverLockMode`（幂等）自愈；warn 日志「SDK follow diverged」留痕——若反复出现
+  即 SDK 内部锁死亡证据（判误报先确认 followPaused/全览/选路/settle/渲染暂停窗口
+  是否被跳过）。渲染暂停（surface 断开/手机前台）相机合法冻结不判。手机端对齐：
+  `mapReady` 翻转后重发一次 `setCameraMode`（构造期 recoverLockMode 可能被未就绪
+  的 map 吞掉——进场武装一次性的残余缺口）。
   旧入口 `AmapNaviPage.showRouteActivity` + `AmapNaviParams` +
   `setNeedCalculateRouteWhenPresent(false)` 仍有效（备用 `NavigationLauncher`）；
   其 `INaviInfoCallback.getCustomNaviView/getCustomNaviBottomView` 注入的是 SDK

@@ -88,6 +88,13 @@ private val TRANSPARENT_CAR_BITMAP = android.graphics.Bitmap.createBitmap(
     16, 16, android.graphics.Bitmap.Config.ARGB_8888
 )
 private const val SDK_ZOOM_TARGET_DWELL_MS = 1_500L
+// SDK 跟随健康探针：锁车失效（引擎内部状态丢失等未建摸路径——v0.31.3 实证过
+// 外部相机 poke 就能打断 SDK follow，无法穷举全部打断源）表现为车位屏幕坐标
+// 持续偏离锁车锚点 = 「箭头脱离镜头独自前移、镜头留在原地」。阈值 150px 远大于
+// 锁动画滞后（~10px），持续 5s 才重发锁车（recoverLockCar 幂等），1s 采样一次。
+private const val SDK_FOLLOW_PROBE_INTERVAL_MS = 1_000L
+private const val SDK_FOLLOW_DIVERGE_PX = 150
+private const val SDK_FOLLOW_DIVERGE_MS = 5_000L
 
 // 箭头 marker 引擎侧线性插值时长 = 帧周期（TranslateAnimation + Linear，
 // 消 250ms 步进台阶；帧 N 目标 = 帧 N+1 起点）。
@@ -1080,6 +1087,8 @@ class CarMapPresentation(
     private var pendingSdkZoom: Int? = null
     private var pendingSdkZoomSinceMs = 0L
     private var sdkOverviewFitAtMs = 0L
+    private var sdkFollowProbeAtMs = 0L
+    private var sdkFollowDivergeSinceMs = 0L
     private var indoorMap: CarIndoorMap? = null
     private var indoorVisible = false
     private var indoorBuildingId: String? = null
@@ -1170,6 +1179,69 @@ class CarMapPresentation(
             }
         }
         Log.i(TAG, "SDK camera mode=$mode")
+    }
+
+    /** SDK 跟随健康探针：锁健康时车位屏幕坐标恒在锚点（±锁动画滞后）；箭头脱离
+     *  镜头独自前移在此表现为锚点偏差持续增长——超阈值持续 [SDK_FOLLOW_DIVERGE_MS]
+     *  判定锁失效，重发锁车自愈（把「镜头留在原地」从不可恢复态变成秒级自愈 + 日志
+     *  留痕）。渲染暂停（surface 断开/手机前台）时相机合法冻结，不判；用户拖偏
+     *  （followPaused）、全览、选路、进场 settle 窗口同样不判。 */
+    private fun sdkFollowHealthProbe(now: Long) {
+        if (now - sdkFollowProbeAtMs < SDK_FOLLOW_PROBE_INTERVAL_MS) return
+        sdkFollowProbeAtMs = now
+        val view = sdkNaviView
+        if (view == null || !rendering || !surfaceAttached ||
+            sdkCameraMode == null ||
+            now - sdkCameraModeChangedAtMs < SDK_CAMERA_SETTLE_MS ||
+            CarMapControl.routeSelect.value != null ||
+            CarMapControl.cameraMode.value == CarMapControl.CameraMode.OVERVIEW ||
+            CarMapControl.followPaused.value ||
+            lastLat == 0.0 || lastLng == 0.0
+        ) {
+            sdkFollowDivergeSinceMs = 0L
+            return
+        }
+        val map = runCatching { view.map }.getOrNull()
+        if (map == null) {
+            sdkFollowDivergeSinceMs = 0L
+            return
+        }
+        val pt = runCatching {
+            map.projection.toScreenLocation(LatLng(lastLat, lastLng))
+        }.getOrNull() ?: run {
+            sdkFollowDivergeSinceMs = 0L
+            return
+        }
+        val dist = kotlin.math.hypot(
+            pt.x * mapViewScale - lastCenterX,
+            pt.y * mapViewScale - lastCenterY
+        ).toInt()
+        if (dist < SDK_FOLLOW_DIVERGE_PX) {
+            sdkFollowDivergeSinceMs = 0L
+            return
+        }
+        if (sdkFollowDivergeSinceMs == 0L) {
+            sdkFollowDivergeSinceMs = now
+            Log.w(TAG, "SDK follow diverged ${dist}px from anchor ($lastCenterX,$lastCenterY)")
+            return
+        }
+        if (now - sdkFollowDivergeSinceMs < SDK_FOLLOW_DIVERGE_MS) return
+        Log.w(
+            TAG,
+            "SDK follow diverged ${dist}px for ${now - sdkFollowDivergeSinceMs}ms -> re-arm car lock"
+        )
+        sdkFollowDivergeSinceMs = 0L
+        runCatching {
+            val options = view.viewOptions
+            options.setAutoLockCar(true)
+            view.setViewOptions(options)
+            view.setNaviMode(
+                if (CarMapControl.cameraMode.value == CarMapControl.CameraMode.NORTH)
+                    com.amap.api.navi.AMapNaviView.NORTH_UP_MODE
+                else com.amap.api.navi.AMapNaviView.CAR_UP_MODE
+            )
+            view.recoverLockMode()
+        }.onFailure { Log.w(TAG, "SDK follow re-arm failed", it) }
     }
     private var aMap: com.amap.api.maps.AMap? = null
     private var composeView: androidx.compose.ui.platform.ComposeView? = null
@@ -1540,6 +1612,8 @@ class CarMapPresentation(
                     0L
                 }
                 sdkCameraMode = null
+                sdkFollowDivergeSinceMs = 0L
+                sdkFollowProbeAtMs = 0L
                 maneuverZoom = com.amapilot.navigation.ManeuverZoom()
                 appliedSdkZoom = null
                 sdkNaviView?.viewOptions?.let { options ->
@@ -2029,6 +2103,7 @@ class CarMapPresentation(
                 }
             }
             syncSdkCamera()
+            sdkFollowHealthProbe(now)
             val guidance = NaviSession.state.value
             val zoom = maneuverZoom.update(speedKmh, guidance.stepIndex, guidance.iconType,
                 guidance.stepRemainMeters.toFloat(), now, stopped = guidance.standstill)
