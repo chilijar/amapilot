@@ -18,13 +18,6 @@
 - Android Auto day and night mode now switches the navigation base map explicitly on the center and cluster displays.
 - Android Auto follow, north-up, and overview transitions no longer leave the SDK navigation camera on the previous framing.
 
-本项目的所有显著变更都记录在此文件中。
-版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)，发布由 `v*` tag 驱动。
-
-> 从 0.28.0 起条目用英文书写，发布时由 `scripts/release-notes.sh` 取出对应版本的段落，
-> 自动填入 GitHub Release 的说明（发版流程见 `.github/workflows/release.yml`）。
-> 每次发版前先在文件顶部写好新版本的一段，再打 tag。
-
 ## [0.31.4] - 2026-12-31
 
 ### Added
