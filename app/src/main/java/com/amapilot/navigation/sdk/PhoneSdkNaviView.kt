@@ -28,6 +28,7 @@ internal class PhoneSdkNaviView(
     private val seedPosition: LatLng? = null,
     /** 与种子一致的锁相 zoom（引擎锁车时不再发生缩放跳变）。 */
     private val seedZoom: Int = 16,
+    private val initialNight: Boolean = false,
     /** 引擎首帧就绪回调（解除进场遮罩）。 */
     private val onMapReady: () -> Unit = {},
     /** Reports map drag/pinch activity without consuming SDK touch events. */
@@ -42,6 +43,8 @@ internal class PhoneSdkNaviView(
         android.util.Log.i("PhoneSdkNaviView", "creating AMapNaviView (engine init begins)")
     }
     val view = AMapNaviView(context, options())
+    private val zoomInterpolator = SdkZoomInterpolator(view)
+    private var night = initialNight
     var resumed = false
         private set
 
@@ -57,10 +60,20 @@ internal class PhoneSdkNaviView(
         runCatching { view.setLockZoom(seedZoom) }
         // 引擎未就绪时的种子（可能被排队、也可能被内部初始化覆盖，onMapLoaded 再种一次）
         seedCamera()
+        view.setOnCameraChangeListener(object : com.amap.api.maps.AMap.OnCameraChangeListener {
+            override fun onCameraChange(position: com.amap.api.maps.model.CameraPosition?) {
+                view.applyNavigationMapStyle(night)
+            }
+
+            override fun onCameraChangeFinish(position: com.amap.api.maps.model.CameraPosition?) {
+                view.applyNavigationMapStyle(night)
+            }
+        })
         view.setOnMapLoadedListener {
             android.util.Log.i("PhoneSdkNaviView", "AMapNaviView map loaded")
             view.map.showIndoorMap(true)
             seedCamera()
+            setNightMode(night)
             onMapReady()
         }
         com.amapilot.auto.forceSurfaceBelow(view)
@@ -140,6 +153,7 @@ internal class PhoneSdkNaviView(
 
     /** Applies the SDK camera mode used by the phone camera button. */
     fun setCameraMode(mode: PhoneCameraMode) {
+        zoomInterpolator.cancel()
         when (mode) {
             PhoneCameraMode.FOLLOW -> {
                 view.setNaviMode(AMapNaviView.CAR_UP_MODE)
@@ -151,17 +165,28 @@ internal class PhoneSdkNaviView(
             }
             PhoneCameraMode.OVERVIEW -> view.displayOverview()
         }
+        view.removeCallbacks(refreshMapStyle)
+        view.post(refreshMapStyle)
+    }
+
+    private val refreshMapStyle = Runnable { view.applyNavigationMapStyle(night, reload = true) }
+
+    /** Synchronizes the SDK's persistent style and the base map on theme changes. */
+    fun setNightMode(value: Boolean) {
+        night = value
+        view.applyNavigationMapStyle(value, reload = true)
     }
 
     /** Sets an SDK zoom level while preserving SDK ownership of navigation position updates. */
-    fun setZoom(zoom: Int) {
+    fun setZoom(zoom: Int): Boolean {
         val clamped = zoom.coerceIn(3, 20)
         android.util.Log.i("PhoneSdkNaviView", "lock zoom -> $clamped")
-        view.setLockZoom(clamped)
+        return zoomInterpolator.setTarget(clamped)
     }
 
     /** Prevents the navigation view from replacing user gesture framing. */
     fun preserveUserCamera() {
+        zoomInterpolator.cancel()
         view.setShowMode(AMapNaviViewShowMode.SHOW_MODE_DEFAULT)
     }
 
@@ -169,12 +194,14 @@ internal class PhoneSdkNaviView(
     fun resume() {
         if (!resumed && !CarMapControl.carConnected.value) {
             view.onResume()
+            setNightMode(night)
             resumed = true
         }
     }
 
     /** Pauses the view when the phone leaves the foreground. */
     fun pause() {
+        zoomInterpolator.cancel()
         if (resumed) {
             view.onPause()
             resumed = false
@@ -184,12 +211,15 @@ internal class PhoneSdkNaviView(
     /** Releases this view without stopping the shared navigation session. */
     fun release() {
         pause()
+        view.removeCallbacks(refreshMapStyle)
         view.setOnMapTouchListener(null)
         runCatching { view.onDestroy() }
         (view.parent as? android.view.ViewGroup)?.removeView(view)
     }
 
     private fun options() = AMapNaviViewOptions().apply {
+        setMapStyle(if (initialNight) com.amap.api.navi.enums.MapStyle.NIGHT
+            else com.amap.api.navi.enums.MapStyle.DAY, "")
         setLayoutVisible(false)
         setCarBitmap(com.amapilot.navigation.arrowDescriptor(context).bitmap)
         setFourCornersBitmap(transparent)

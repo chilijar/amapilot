@@ -791,6 +791,7 @@ private fun PhoneSdkNavigationScreen(
                 parent = host,
                 seedPosition = seed,
                 seedZoom = entryZoom,
+                initialNight = isNight,
                 onMapReady = { mapReady = true },
                 onUserGesture = { touching ->
                     // Native gestures change the rendered zoom without updating our target cache.
@@ -802,12 +803,14 @@ private fun PhoneSdkNavigationScreen(
             ).also { it.setCameraMode(cameraMode) }
             sdkView = created
             viewHost = created
-            created.view.map.mapType = if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
-                else com.amap.api.maps.AMap.MAP_TYPE_NAVI
+            created.setNightMode(isNight)
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_RESUME -> created.resume()
-                    Lifecycle.Event.ON_PAUSE -> created.pause()
+                    Lifecycle.Event.ON_PAUSE -> {
+                        created.pause()
+                        appliedZoom = null
+                    }
                     else -> Unit
                 }
             }
@@ -836,6 +839,7 @@ private fun PhoneSdkNavigationScreen(
     LaunchedEffect(viewHost, cameraMode, mapReady, preview, userCameraPaused) {
         if (mapReady && preview == null && !userCameraPaused) {
             viewHost?.setCameraMode(cameraMode)
+            appliedZoom = null
         }
     }
     LaunchedEffect(userCameraPaused, lastGestureMs, mapTouchActive, cameraMode, preview) {
@@ -848,10 +852,8 @@ private fun PhoneSdkNavigationScreen(
         }
     }
     // 昼夜热切换：SDK 视图 mapType 随 uiMode 更新（原自绘版同语义，迁移时曾丢失）
-    LaunchedEffect(isNight) {
-        viewHost?.view?.map?.mapType =
-            if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
-            else com.amap.api.maps.AMap.MAP_TYPE_NAVI
+    LaunchedEffect(viewHost, isNight) {
+        viewHost?.setNightMode(isNight)
     }
     // Match the car's settling, target dwell and user-camera protection windows.
     LaunchedEffect(viewHost, mapReady, cameraMode, preview, userCameraPaused) {
@@ -873,8 +875,7 @@ private fun PhoneSdkNavigationScreen(
                     pendingSinceMs = now
                 }
                 if (zoom != appliedZoom && now - pendingSinceMs >= SDK_ZOOM_TARGET_DWELL_MS) {
-                    host.setZoom(zoom)
-                    appliedZoom = zoom
+                    if (host.setZoom(zoom)) appliedZoom = zoom
                 }
             } else {
                 pendingZoom = null

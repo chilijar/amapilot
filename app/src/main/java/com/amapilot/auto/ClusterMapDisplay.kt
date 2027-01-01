@@ -28,6 +28,7 @@ import com.amapilot.navigation.USER_CAM_IDLE_MS
 import com.amapilot.navigation.arrowDescriptor
 import com.amapilot.navigation.transparentDescriptor
 import com.amapilot.navigation.sdk.createCarSdkNaviView
+import com.amapilot.navigation.sdk.applyNavigationMapStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -380,12 +381,7 @@ class ClusterMapPresentation(
     private fun applyMapDayNight() {
         val night = CarMapControl.resolveNight(context)
         runCatching {
-            aMap?.mapType = when {
-                sdkNavigating && night -> AMap.MAP_TYPE_NAVI_NIGHT
-                sdkNavigating -> AMap.MAP_TYPE_NAVI
-                night -> AMap.MAP_TYPE_NIGHT
-                else -> AMap.MAP_TYPE_NORMAL
-            }
+            sdkView?.applyNavigationMapStyle(night, navigating = sdkNavigating)
         }.onFailure { Log.w(TAG, "cluster applyMapDayNight failed", it) }
     }
 
@@ -393,6 +389,7 @@ class ClusterMapPresentation(
     private fun followOnce() {
         val map = aMap ?: return
         if (!mapLoaded || !rendering) return
+        applyMapDayNight()
         val navi = sdkNavigating
         val cruise = CruiseSession.isActive
         val loc = when {

@@ -17,6 +17,8 @@ internal fun createCarSdkNaviView(context: Context, cluster: Boolean = false): A
     val car = com.amapilot.navigation.arrowDescriptor(context).bitmap
     val cameraOn = !cluster && Prefs.isVoiceCameraEnabled(context)
     val options = AMapNaviViewOptions().apply {
+        setMapStyle(if (com.amapilot.auto.CarMapControl.resolveNight(context))
+            com.amap.api.navi.enums.MapStyle.NIGHT else com.amap.api.navi.enums.MapStyle.DAY, "")
         setLayoutVisible(false)
         setCarBitmap(car)
         setFourCornersBitmap(transparent)

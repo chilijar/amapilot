@@ -510,6 +510,28 @@ app/src/main/java/com/amapilot/
   控制（原 12），手机与车机共用，深蓝小车标独立。`setLockTilt` 运行验证只改变锁相
   目标，SDK 后续跟随实际仍回到约 39°，动态俯仰方案未保留，勿只凭 setter 值宣称生效。
   EMULATOR `pauseNavi()` 冻结位置但保留先前速度，不能代替真实归零速度验证停车仲裁。
+- **SDK 浮点缩放过渡（2027-01-01）**
+  手机与车机主屏共用 `navigation/sdk/SdkZoomInterpolator`，速度目标仍由
+  `ManeuverZoom` 提供。只在缩放过渡期间以约 33ms 周期、0.3级/s 提交浮点比例，
+  位置取实时会话定位，保持过渡前俯仰与相机模式；完成后同步整数 lockZoom 并恢复
+  SDK 跟随。直接在 SDK 锁车期间逐帧 zoomTo 曾被旧 lockZoom 回写，须在过渡期间
+  SHOW_MODE_DEFAULT 临时交接控制权。手势/全览/选路/暂停/销毁取消插值，拖偏态
+  手动缩放保留地图中心。用户要求先仅做浮点插值，整套自定义位置/航向/俯仰相机
+  接管方案已撤下。模拟器45→90→25km/h实际相机记录171个小数变化帧，最大相邻
+  zoom变化约0.060级。连续帧发现转弯时一次明显航向切换，过渡期位置/航向直接取
+  SDK 会话值，真车交接平滑度与转弯帧均匀性仍待验证。插值锚点保留起始车位的
+  实际屏幕投影，投影偏离 SDK 声明 anchorX/Y >150px 时延后尝试，防陈旧坐标把车推出屏；
+  插值期间跟随健康探针暂停重发锁车。
+- **SDK 夜间底图被刷新覆盖（2027-01-01）**
+  昼夜必须同时同步 `AMapNaviViewOptions.setMapStyle(DAY/NIGHT, "")` 和底图 mapType，
+  单独 `setNaviNight` 或 mapType 会被 SDK 默认 DAY 配置覆盖。共用
+  `navigation/sdk/SdkMapStyle.kt`，手机/车机主屏/仪表屏均从各自既有昼夜源解析。
+  车机样式缓存判定须核对实际 mapType 与 SDK MapStyle。手机初始化和恢复锁车时
+  存在 mapType 已报 NAVI_NIGHT、GL 仍为日间的缓存窗口，地图就绪/主题更新/切态后
+  显式重载普通昼夜类型再回 NAVI 昼夜类型；缩放插值完成交回 SDK 后同样重申。
+  相机回调只在实际类型/配置不一致时修正，避免每帧重载。模拟器确认手机三态+
+  速度变档+30s恢复保持夜间、DHU night→day→night可逆；仪表屏接线已编译，未接
+  仪表 Surface 做本轮视觉验收。
 - **AA 闪断重连 = 相机吸附到「活位置」**（`onSurfaceReattached`，用户真车症状
   「回到断开前位置再跳到当前」的修复）：断开期间 `mapView.onPause` 冻结引擎相机在断开
   瞬间；重连若直接刷冻结位（软闪断 = 闪一帧旧位；**硬闪断** = 宿主销毁 CarAppService →
