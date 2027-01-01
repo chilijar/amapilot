@@ -43,7 +43,6 @@ internal class PhoneSdkNaviView(
         android.util.Log.i("PhoneSdkNaviView", "creating AMapNaviView (engine init begins)")
     }
     val view = AMapNaviView(context, options())
-    private val zoomInterpolator = SdkZoomInterpolator(view)
     private var night = initialNight
     var resumed = false
         private set
@@ -153,7 +152,6 @@ internal class PhoneSdkNaviView(
 
     /** Applies the SDK camera mode used by the phone camera button. */
     fun setCameraMode(mode: PhoneCameraMode) {
-        zoomInterpolator.cancel()
         when (mode) {
             PhoneCameraMode.FOLLOW -> {
                 view.setNaviMode(AMapNaviView.CAR_UP_MODE)
@@ -178,15 +176,14 @@ internal class PhoneSdkNaviView(
     }
 
     /** Sets an SDK zoom level while preserving SDK ownership of navigation position updates. */
-    fun setZoom(zoom: Int): Boolean {
+    fun setZoom(zoom: Int) {
         val clamped = zoom.coerceIn(3, 20)
         android.util.Log.i("PhoneSdkNaviView", "lock zoom -> $clamped")
-        return zoomInterpolator.setTarget(clamped)
+        view.setLockZoom(clamped)
     }
 
     /** Prevents the navigation view from replacing user gesture framing. */
     fun preserveUserCamera() {
-        zoomInterpolator.cancel()
         view.setShowMode(AMapNaviViewShowMode.SHOW_MODE_DEFAULT)
     }
 
@@ -201,7 +198,6 @@ internal class PhoneSdkNaviView(
 
     /** Pauses the view when the phone leaves the foreground. */
     fun pause() {
-        zoomInterpolator.cancel()
         if (resumed) {
             view.onPause()
             resumed = false

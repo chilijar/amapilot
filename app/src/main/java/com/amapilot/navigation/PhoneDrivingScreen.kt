@@ -782,7 +782,8 @@ private fun PhoneSdkNavigationScreen(
                 ?: com.amapilot.map.SystemLocations.lastKnownGcj(activity)
             val entry = NaviSession.state.value
             val entryZoom = maneuverZoom.update(
-                entry.speedKmh.toFloat(), android.os.SystemClock.elapsedRealtime(),
+                entry.speedKmh.toFloat(), entry.stepIndex, entry.iconType,
+                entry.stepRemainMeters.toFloat(), android.os.SystemClock.elapsedRealtime(),
                 entry.standstill
             )
             appliedZoom = entryZoom
@@ -865,7 +866,8 @@ private fun PhoneSdkNavigationScreen(
             val now = android.os.SystemClock.elapsedRealtime()
             val state = NaviSession.state.value
             val zoom = maneuverZoom.update(
-                state.speedKmh.toFloat(), now, state.standstill
+                state.speedKmh.toFloat(), state.stepIndex, state.iconType,
+                state.stepRemainMeters.toFloat(), now, state.standstill
             )
             if (mapReady && host.resumed && cameraMode != PhoneCameraMode.OVERVIEW &&
                 preview == null && !userCameraPaused && now >= settleUntil
@@ -875,7 +877,8 @@ private fun PhoneSdkNavigationScreen(
                     pendingSinceMs = now
                 }
                 if (zoom != appliedZoom && now - pendingSinceMs >= SDK_ZOOM_TARGET_DWELL_MS) {
-                    if (host.setZoom(zoom)) appliedZoom = zoom
+                    host.setZoom(zoom)
+                    appliedZoom = zoom
                 }
             } else {
                 pendingZoom = null

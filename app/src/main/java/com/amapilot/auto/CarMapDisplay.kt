@@ -1134,7 +1134,6 @@ class CarMapPresentation(
     }
     private var maneuverZoom = com.amapilot.navigation.ManeuverZoom()
     private var appliedSdkZoom: Int? = null
-    private var sdkZoomInterpolator: com.amapilot.navigation.sdk.SdkZoomInterpolator? = null
 
     /** SDK owns navigation camera updates, while the ticker retains live position bookkeeping. */
     fun syncSdkCamera(force: Boolean = false) {
@@ -1145,7 +1144,6 @@ class CarMapPresentation(
         if (!mapLoaded || !NaviSession.isActive || CarMapControl.routeSelect.value != null) return
         val mode = CarMapControl.cameraMode.value
         if (mode == sdkCameraMode && !force) return
-        sdkZoomInterpolator?.cancel()
         when (mode) {
             CarMapControl.CameraMode.OVERVIEW -> {
                 sdkCameraMode = mode
@@ -1192,7 +1190,8 @@ class CarMapPresentation(
                 val northUp = mode == CarMapControl.CameraMode.NORTH
                 val guidance = NaviSession.state.value
                 val zoom = manualSdkZoomTarget?.takeIf { hasManualZoom() }
-                    ?: maneuverZoom.update(guidance.speedKmh.toFloat(), now, guidance.standstill)
+                    ?: maneuverZoom.update(guidance.speedKmh.toFloat(), guidance.stepIndex,
+                        guidance.iconType, guidance.stepRemainMeters.toFloat(), now, guidance.standstill)
                 val options = view.viewOptions
                 options.setAutoLockCar(true)
                 options.setZoom(zoom)
@@ -1296,7 +1295,6 @@ class CarMapPresentation(
         sdkFollowProbeAtMs = now
         val view = sdkNaviView
         if (view == null || !rendering || !surfaceAttached ||
-            sdkZoomInterpolator?.isRunning == true ||
             sdkCameraMode == null ||
             now - sdkCameraModeChangedAtMs < SDK_CAMERA_SETTLE_MS ||
             CarMapControl.routeSelect.value != null ||
@@ -1529,7 +1527,6 @@ class CarMapPresentation(
         val initialFix = liveFollowFix()
         val view = createCarSdkNaviView(context)
         sdkNaviView = view
-        sdkZoomInterpolator = com.amapilot.navigation.sdk.SdkZoomInterpolator(view)
         val metrics = CarMapControl.metrics.value
         mapViewScale = 1f
         view.pivotX = 0f
@@ -1729,7 +1726,6 @@ class CarMapPresentation(
                 sdkCameraMode = null
                 sdkFollowDivergeSinceMs = 0L
                 sdkFollowProbeAtMs = 0L
-                sdkZoomInterpolator?.cancel()
                 maneuverZoom = com.amapilot.navigation.ManeuverZoom()
                 appliedSdkZoom = null
                 manualSdkZoomTarget = null
@@ -1885,8 +1881,6 @@ class CarMapPresentation(
         runCatching { indoorMap?.destroy() }
         indoorMap = null
         runCatching { sdkNaviView?.onPause() }
-        sdkZoomInterpolator?.cancel()
-        sdkZoomInterpolator = null
         sdkNaviView = null
         runCatching { mapView?.onPause() }
         mapView = null
@@ -2229,7 +2223,8 @@ class CarMapPresentation(
             syncSdkCamera()
             sdkFollowHealthProbe(now)
             val guidance = NaviSession.state.value
-            val zoom = maneuverZoom.update(speedKmh, now, stopped = guidance.standstill)
+            val zoom = maneuverZoom.update(speedKmh, guidance.stepIndex, guidance.iconType,
+                guidance.stepRemainMeters.toFloat(), now, stopped = guidance.standstill)
             val cameraModeSettled = now - sdkCameraModeChangedAtMs >= SDK_CAMERA_SETTLE_MS
             if (rendering && surfaceAttached && sdkCameraMode != null &&
                 CarMapControl.cameraMode.value != CarMapControl.CameraMode.OVERVIEW &&
@@ -2241,11 +2236,9 @@ class CarMapPresentation(
                     pendingSdkZoomSinceMs = now
                 }
                 if (zoom != appliedSdkZoom && now - pendingSdkZoomSinceMs >= SDK_ZOOM_TARGET_DWELL_MS) {
-                    // Apply a fractional transition, then return camera ownership to SDK follow.
-                    if (sdkZoomInterpolator?.setTarget(zoom) == true) {
-                        appliedSdkZoom = zoom
-                        Log.i(TAG, "maneuver zoom=$zoom step=${guidance.stepIndex} icon=${guidance.iconType} distance=${guidance.stepRemainMeters}")
-                    }
+                    sdkNaviView?.setLockZoom(zoom)
+                    appliedSdkZoom = zoom
+                    Log.i(TAG, "maneuver zoom=$zoom step=${guidance.stepIndex} icon=${guidance.iconType} distance=${guidance.stepRemainMeters}")
                 }
             } else {
                 pendingSdkZoom = null
@@ -2646,7 +2639,6 @@ class CarMapPresentation(
         ) return
         val map = aMap ?: return
         if (sdkNaviView != null && NaviSession.isActive) {
-            sdkZoomInterpolator?.cancel()
             appliedSdkZoom = null
             sdkNaviView?.setShowMode(com.amap.api.navi.enums.AMapNaviViewShowMode.SHOW_MODE_DEFAULT)
         }
@@ -2691,6 +2683,7 @@ class CarMapPresentation(
         val map = aMap ?: return
         val now = SystemClock.elapsedRealtime()
         if (sdkNaviView != null && NaviSession.isActive) {
+            val view = sdkNaviView!!
             val overview = CarMapControl.cameraMode.value == CarMapControl.CameraMode.OVERVIEW
             val step = if (factor > 1f) 1 else -1
             if (overview) {
@@ -2701,12 +2694,11 @@ class CarMapPresentation(
                 map.moveCamera(CameraUpdateFactory.zoomTo(manualZoomTarget))
                 return
             }
-            val base = manualSdkZoomTarget?.takeIf { hasManualZoom() }
-                ?: kotlin.math.round(map.cameraPosition.zoom).toInt()
+            val base = manualSdkZoomTarget?.takeIf { hasManualZoom() } ?: view.lockZoom
             val target = (base + step).coerceIn(3, 20)
-            if (sdkZoomInterpolator?.setTarget(target,
-                    follow = !CarMapControl.followPaused.value) != true) return
             manualSdkZoomTarget = target
+            view.setLockZoom(target)
+            map.moveCamera(CameraUpdateFactory.zoomTo(target.toFloat()))
             appliedSdkZoom = target
             pendingSdkZoom = null
             pendingSdkZoomSinceMs = 0L
@@ -2754,7 +2746,6 @@ class CarMapPresentation(
         // 预导航态引擎无路线：refit 回调带空 paths 会清掉缓存（自绘层消失根因）
         if (paths.isEmpty()) return
         follow = false
-        sdkZoomInterpolator?.cancel()
         sdkNaviView?.let { view ->
             val options = view.viewOptions
             options.setAutoLockCar(false)
@@ -2972,7 +2963,6 @@ class CarMapPresentation(
      *  取景点集 = [overviewRemaining]（剩余路线）；行驶中剩余里程过半且用户未拖图时
      *  自动重取景（见 [maybeRefitOverview]），全览始终是「当前位置→目的地」。 */
     fun showOverview() {
-        sdkZoomInterpolator?.cancel()
         if (!mapLoaded) return
         val full = NaviSession.routePoints.value ?: return
         if (full.size < 2) return
@@ -3436,7 +3426,6 @@ class CarMapPresentation(
     private var rendering = true
 
     fun pauseRendering() {
-        sdkZoomInterpolator?.cancel()
         appliedSdkZoom = null
         if (!rendering) return
         rendering = false
