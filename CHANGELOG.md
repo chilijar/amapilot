@@ -1,5 +1,15 @@
 # 更新日志
 
+## [0.31.8] - 2027-01-01
+
+### Fixed
+
+- Restore the 0.31.6 navigation zoom policy on the phone and Android Auto center display following real-car feedback about low-speed zoom behavior in 0.31.7.
+- Restore low-speed hysteresis and maneuver-window zoom latching, with automatic zoom applied through the SDK camera lock.
+- Remove fractional zoom interpolation and its temporary camera-control handoff.
+
+Pending validation: runtime regression testing of the restored zoom behavior. Night map persistence fixes from 0.31.7 are retained.
+
 ## [0.31.7] - 2027-01-01
 
 ### Changed
