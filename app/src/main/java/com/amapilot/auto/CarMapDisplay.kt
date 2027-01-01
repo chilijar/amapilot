@@ -1205,17 +1205,17 @@ class CarMapPresentation(
                 view.setViewOptions(options)
                 view.setNaviMode(if (northUp) com.amap.api.navi.AMapNaviView.NORTH_UP_MODE
                     else com.amap.api.navi.AMapNaviView.CAR_UP_MODE)
-                view.recoverLockMode()
+                // Seed before restoring the lock so the SDK owns the final camera update.
+                // Moving or stopping the camera after recoverLockMode can interrupt follow.
                 runCatching {
-                    // The SDK can start a lock animation from its previous camera target.
-                    // Apply the live pose last for explicit camera changes.
-                    if (force || sdkCameraMode != null) map.stopAnimation()
+                    map.stopAnimation()
                     val bearing = if (northUp) 0f else liveFix?.bearing ?: routeDepartureBearing()
                     val tilt = if (northUp) 0f else view.lockTilt.toFloat()
                     map.moveCamera(CameraUpdateFactory.newCameraPosition(
                         CameraPosition(seed, zoom.toFloat(), tilt, bearing)
                     ))
                 }.onFailure { Log.w(TAG, "SDK camera reseed failed", it) }
+                view.recoverLockMode()
                 sdkCameraMode = mode
                 sdkCameraModeChangedAtMs = SystemClock.elapsedRealtime()
                 appliedSdkZoom = zoom
@@ -2204,7 +2204,6 @@ class CarMapPresentation(
         lastLng = longitude
         if (!mapLoaded) return
         if (sdkNaviView != null && NaviSession.isActive) {
-            val sdkMap = aMap ?: return
             // 首 fix 到达：清占位车标，SDK 真车标随即渲染（同帧交接）
             if (pendingCarMarker != null && latitude != 0.0 && longitude != 0.0) {
                 removePendingCarMarker()
@@ -2231,8 +2230,8 @@ class CarMapPresentation(
                     pendingSdkZoomSinceMs = now
                 }
                 if (zoom != appliedSdkZoom && now - pendingSdkZoomSinceMs >= SDK_ZOOM_TARGET_DWELL_MS) {
+                    // Let the SDK apply automatic zoom while preserving its follow animation.
                     sdkNaviView?.setLockZoom(zoom)
-                    sdkMap.moveCamera(com.amap.api.maps.CameraUpdateFactory.zoomTo(zoom.toFloat()))
                     appliedSdkZoom = zoom
                     Log.i(TAG, "maneuver zoom=$zoom step=${guidance.stepIndex} icon=${guidance.iconType} distance=${guidance.stepRemainMeters}")
                 }
