@@ -1,5 +1,23 @@
 # 更新日志
 
+## [0.31.5] - 2027-01-01
+
+### Added
+
+- Android Auto instrument cluster navigation now uses the AMap SDK navigation renderer for route and vehicle-marker rendering.
+
+### Changed
+
+- Android Auto camera mode switching now reseeds the SDK camera immediately when returning to follow mode and avoids repeated overview refits.
+- Android Auto manual zoom now updates the SDK camera directly and returns to automatic zoom after the user idle window.
+- Vehicle speed badge placement now accounts for the map logo at the lower-left edge of the host surface.
+- Right-hand-drive layout is inferred from the Android Auto host viewport instead of a manual app setting.
+
+### Fixed
+
+- Android Auto day and night mode now switches the navigation base map explicitly on the center and cluster displays.
+- Android Auto follow, north-up, and overview transitions no longer leave the SDK navigation camera on the previous framing.
+
 本项目的所有显著变更都记录在此文件中。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)，发布由 `v*` tag 驱动。
 
