@@ -1,5 +1,14 @@
 # 更新日志
 
+## [0.31.6] - 2027-01-01
+
+### Fixed
+
+- Remove the extra immediate map camera update during automatic navigation zoom changes on Android Auto to reduce interference with SDK follow animations.
+- Apply the vehicle camera pose before restoring SDK camera lock when switching navigation views, avoiding camera overrides after follow resumes.
+
+Pending real-device validation: compare driving smoothness and junction arrow scale with 0.31.4 and 0.31.5.
+
 ## [0.31.5] - 2027-01-01
 
 ### Added
