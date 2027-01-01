@@ -30,6 +30,8 @@ internal class PhoneSdkNaviView(
     private val seedZoom: Int = 16,
     /** 引擎首帧就绪回调（解除进场遮罩）。 */
     private val onMapReady: () -> Unit = {},
+    /** Reports map drag/pinch activity without consuming SDK touch events. */
+    private val onUserGesture: (Boolean) -> Unit = {},
 ) {
     private val transparent = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
     private val passed = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
@@ -40,7 +42,8 @@ internal class PhoneSdkNaviView(
         android.util.Log.i("PhoneSdkNaviView", "creating AMapNaviView (engine init begins)")
     }
     val view = AMapNaviView(context, options())
-    private var resumed = false
+    var resumed = false
+        private set
 
     init {
         val activity = context.findActivity()
@@ -73,8 +76,40 @@ internal class PhoneSdkNaviView(
             WindowInsetsCompat.CONSUMED
         }
         view.setPadding(0, 0, 0, 0)
+        observeMapGestures()
         ViewCompat.requestApplyInsets(view)
         android.util.Log.i("PhoneSdkNaviView", "AMapNaviView initialized with Activity/NAVI")
+    }
+
+    /** Observe actual drags and pinches while leaving map input with the SDK. */
+    private fun observeMapGestures() {
+        val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var gesturing = false
+        view.setOnMapTouchListener { event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    gesturing = false
+                }
+                android.view.MotionEvent.ACTION_POINTER_DOWN,
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val moved = kotlin.math.hypot(event.x - downX, event.y - downY) > slop
+                    if (gesturing || event.pointerCount > 1 || moved) {
+                        if (!gesturing) preserveUserCamera()
+                        gesturing = true
+                        onUserGesture(true)
+                    }
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (gesturing) onUserGesture(false)
+                    gesturing = false
+                }
+            }
+        }
     }
 
     /** 把相机种子到当前车位（未就绪时排队、就绪后立刻生效；调用幂等）。 */
@@ -149,6 +184,7 @@ internal class PhoneSdkNaviView(
     /** Releases this view without stopping the shared navigation session. */
     fun release() {
         pause()
+        view.setOnMapTouchListener(null)
         runCatching { view.onDestroy() }
         (view.parent as? android.view.ViewGroup)?.removeView(view)
     }
@@ -179,7 +215,7 @@ internal class PhoneSdkNaviView(
             setArrowOnTrafficRoute(transparent)
             setPassRoute(passed)
             setPassFairRoute(passed)
-            setTurnArrowWidth(12)
+            setTurnArrowWidth(com.amapilot.navigation.SDK_TURN_ARROW_WIDTH)
             setArrowColor(Color.WHITE)
         })
     }

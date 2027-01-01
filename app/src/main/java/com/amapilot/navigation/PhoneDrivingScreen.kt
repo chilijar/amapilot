@@ -742,9 +742,12 @@ private fun PhoneSdkNavigationScreen(
     // SDK 视图引擎 warm-up 遮罩：新 GL 表面冷启为黑屏、引擎默认相机不在车位，
     // 就绪（onMapLoaded + 相机种子落位）后淡出——进场只剩一次「预览→跟随」切换
     var mapReady by remember { mutableStateOf(false) }
-    // 速度档 + 机动窗口驱动的锁相 zoom（与车机 ManeuverZoom 同一策略）
+    // 手机与车机同源的稳定速度档锁相 zoom
     val maneuverZoom = remember { ManeuverZoom() }
     var appliedZoom by remember { mutableStateOf<Int?>(null) }
+    var userCameraPaused by remember { mutableStateOf(false) }
+    var mapTouchActive by remember { mutableStateOf(false) }
+    var lastGestureMs by remember { mutableStateOf(0L) }
     val steps by NaviSession.routeSteps.collectAsState()
     var previewIndex by remember { mutableStateOf<Int?>(null) }
     val preview = previewIndex?.let(steps::getOrNull)
@@ -779,8 +782,7 @@ private fun PhoneSdkNavigationScreen(
                 ?: com.amapilot.map.SystemLocations.lastKnownGcj(activity)
             val entry = NaviSession.state.value
             val entryZoom = maneuverZoom.update(
-                entry.speedKmh.toFloat(), entry.stepIndex, entry.iconType,
-                entry.stepRemainMeters.toFloat(), android.os.SystemClock.elapsedRealtime(),
+                entry.speedKmh.toFloat(), android.os.SystemClock.elapsedRealtime(),
                 entry.standstill
             )
             appliedZoom = entryZoom
@@ -790,6 +792,13 @@ private fun PhoneSdkNavigationScreen(
                 seedPosition = seed,
                 seedZoom = entryZoom,
                 onMapReady = { mapReady = true },
+                onUserGesture = { touching ->
+                    // Native gestures change the rendered zoom without updating our target cache.
+                    appliedZoom = null
+                    userCameraPaused = true
+                    mapTouchActive = touching
+                    lastGestureMs = android.os.SystemClock.elapsedRealtime()
+                },
             ).also { it.setCameraMode(cameraMode) }
             sdkView = created
             viewHost = created
@@ -824,25 +833,54 @@ private fun PhoneSdkNavigationScreen(
     // setCameraMode 兼任进场武装兜底：构造期发出时引擎 map 可能尚未就绪（SDK 内部
     // 排队或丢弃，锁未武装 = 箭头随首定位前移而镜头留在种子位）。mapReady 翻转后
     // 按当前模式重发一次——与车机 syncSdkCamera 的 mapLoaded 门控同语义。
-    LaunchedEffect(cameraMode, mapReady) { viewHost?.setCameraMode(cameraMode) }
+    LaunchedEffect(viewHost, cameraMode, mapReady, preview, userCameraPaused) {
+        if (mapReady && preview == null && !userCameraPaused) {
+            viewHost?.setCameraMode(cameraMode)
+        }
+    }
+    LaunchedEffect(userCameraPaused, lastGestureMs, mapTouchActive, cameraMode, preview) {
+        if (userCameraPaused && !mapTouchActive &&
+            cameraMode != PhoneCameraMode.OVERVIEW && preview == null
+        ) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - lastGestureMs
+            kotlinx.coroutines.delay((USER_CAM_IDLE_MS - elapsed).coerceAtLeast(0L))
+            userCameraPaused = false
+        }
+    }
     // 昼夜热切换：SDK 视图 mapType 随 uiMode 更新（原自绘版同语义，迁移时曾丢失）
     LaunchedEffect(isNight) {
         viewHost?.view?.map?.mapType =
             if (isNight) com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
             else com.amap.api.maps.AMap.MAP_TYPE_NAVI
     }
-    // 锁相 zoom 跟随速度档与机动窗口（车机同源 ManeuverZoom；内容变化才下发）
-    LaunchedEffect(viewHost) {
+    // Match the car's settling, target dwell and user-camera protection windows.
+    LaunchedEffect(viewHost, mapReady, cameraMode, preview, userCameraPaused) {
         val host = viewHost ?: return@LaunchedEffect
-        NaviSession.state.collect { s ->
+        val settleUntil = android.os.SystemClock.elapsedRealtime() + SDK_CAMERA_SETTLE_MS
+        var pendingZoom: Int? = null
+        var pendingSinceMs = 0L
+        while (true) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val state = NaviSession.state.value
             val zoom = maneuverZoom.update(
-                s.speedKmh.toFloat(), s.stepIndex, s.iconType, s.stepRemainMeters.toFloat(),
-                android.os.SystemClock.elapsedRealtime(), s.standstill
+                state.speedKmh.toFloat(), now, state.standstill
             )
-            if (zoom != appliedZoom) {
-                appliedZoom = zoom
-                host.setZoom(zoom)
+            if (mapReady && host.resumed && cameraMode != PhoneCameraMode.OVERVIEW &&
+                preview == null && !userCameraPaused && now >= settleUntil
+            ) {
+                if (zoom != pendingZoom) {
+                    pendingZoom = zoom
+                    pendingSinceMs = now
+                }
+                if (zoom != appliedZoom && now - pendingSinceMs >= SDK_ZOOM_TARGET_DWELL_MS) {
+                    host.setZoom(zoom)
+                    appliedZoom = zoom
+                }
+            } else {
+                pendingZoom = null
+                pendingSinceMs = 0L
             }
+            kotlinx.coroutines.delay(250L)
         }
     }
     // onMapLoaded 回调丢失时的兜底：8s 后强制解除进场遮罩（与 MapScreen 冷启
@@ -854,7 +892,7 @@ private fun PhoneSdkNavigationScreen(
             mapReady = true
         }
     }
-    LaunchedEffect(preview) {
+    LaunchedEffect(preview, viewHost, mapReady) {
         preview?.let { step ->
             viewHost?.preserveUserCamera()
             viewHost?.view?.map?.moveCamera(
@@ -903,7 +941,11 @@ private fun PhoneSdkNavigationScreen(
                 step = preview,
                 onPrev = { previewIndex = ((previewIndex ?: 0) - 1).coerceAtLeast(0) },
                 onNext = { previewIndex = ((previewIndex ?: 0) + 1).coerceAtMost(steps.lastIndex) },
-                onExit = { previewIndex = null; cameraMode = PhoneCameraMode.FOLLOW },
+                onExit = {
+                    previewIndex = null
+                    userCameraPaused = false
+                    cameraMode = PhoneCameraMode.FOLLOW
+                },
             )
         } else {
             BottomBar(
@@ -938,6 +980,10 @@ private fun PhoneSdkNavigationScreen(
                 icon = icon,
                 contentDescription = "视角切换（跟随/北向上/全览）",
                 onClick = {
+                    if (userCameraPaused) {
+                        userCameraPaused = false
+                        return@GmFab
+                    }
                     cameraMode = when (cameraMode) {
                         PhoneCameraMode.FOLLOW -> PhoneCameraMode.NORTH
                         PhoneCameraMode.NORTH -> if (NaviSession.routePoints.value.orEmpty().size >= 2)

@@ -42,7 +42,7 @@ internal fun createCarSdkNaviView(context: Context, cluster: Boolean = false): A
             setArrowOnTrafficRoute(transparent)
             setPassRoute(passed)
             setPassFairRoute(passed)
-            setTurnArrowWidth(12)
+            setTurnArrowWidth(com.amapilot.navigation.SDK_TURN_ARROW_WIDTH)
             setArrowColor(Color.WHITE)
         })
     }

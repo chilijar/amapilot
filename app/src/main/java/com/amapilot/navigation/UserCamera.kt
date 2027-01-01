@@ -10,6 +10,12 @@ package com.amapilot.navigation
  */
 const val USER_CAM_IDLE_MS = 30_000L
 
+/** Allow SDK camera mode transitions to settle before automatic zoom updates. */
+internal const val SDK_CAMERA_SETTLE_MS = 2_000L
+
+/** Require a stable automatic zoom target before applying it on either display. */
+internal const val SDK_ZOOM_TARGET_DWELL_MS = 1_500L
+
 /** 车位在顶部卡片和底栏之间的 70% 处；测量未到或极端矮窗口时使用全屏比例。 */
 internal fun phoneFollowAnchorY(height: Int, cardBottom: Int, barTop: Int): Int {
     if (height <= 0) return 0
@@ -18,3 +24,6 @@ internal fun phoneFollowAnchorY(height: Int, cardBottom: Int, barTop: Int): Int 
     return if (bottom - top >= height / 5) top + ((bottom - top) * 0.70f).toInt()
     else (height * 0.70f).toInt()
 }
+
+/** Width of the SDK's large on-map maneuver arrow, shared across navigation displays. */
+internal const val SDK_TURN_ARROW_WIDTH = 6

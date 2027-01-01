@@ -36,6 +36,8 @@ import com.amapilot.navigation.RouteEdge
 import com.amapilot.navigation.RouteRoad
 import com.amapilot.navigation.NaviSession
 import com.amapilot.navigation.RouteSmoothing
+import com.amapilot.navigation.SDK_CAMERA_SETTLE_MS
+import com.amapilot.navigation.SDK_ZOOM_TARGET_DWELL_MS
 import com.amapilot.navigation.USER_CAM_IDLE_MS
 import com.amapilot.navigation.sdk.createCarSdkNaviView
 import kotlinx.coroutines.flow.collectLatest
@@ -79,15 +81,12 @@ private const val BEARING_STEP = 8f
 // 稳态跟随相机 glide 时长 = **帧周期**（250ms）：每拍动画走完即被下一拍接续；
 // 长于帧周期会在减速曲线中途重启 = 速度脉动。可用 amapilot_follow_anim_ms 覆盖。
 private const val FOLLOW_ANIM_MS = 250L
-// Let AMapNaviView finish its camera lock transition before changing the locked zoom.
-private const val SDK_CAMERA_SETTLE_MS = 2_000L
 private const val SDK_INITIAL_LOCK_DELAY_MS = 1_500L
 private const val SDK_VIEWPORT_SETTLE_MS = 750L
 private const val SDK_ANCHOR_UPDATE_MIN_PX = 8
 private val TRANSPARENT_CAR_BITMAP = android.graphics.Bitmap.createBitmap(
     16, 16, android.graphics.Bitmap.Config.ARGB_8888
 )
-private const val SDK_ZOOM_TARGET_DWELL_MS = 1_500L
 // SDK 跟随健康探针：锁车失效（引擎内部状态丢失等未建摸路径——v0.31.3 实证过
 // 外部相机 poke 就能打断 SDK follow，无法穷举全部打断源）表现为车位屏幕坐标
 // 持续偏离锁车锚点 = 「箭头脱离镜头独自前移、镜头留在原地」。阈值 150px 远大于
@@ -1190,8 +1189,7 @@ class CarMapPresentation(
                 val northUp = mode == CarMapControl.CameraMode.NORTH
                 val guidance = NaviSession.state.value
                 val zoom = manualSdkZoomTarget?.takeIf { hasManualZoom() }
-                    ?: maneuverZoom.update(guidance.speedKmh.toFloat(), guidance.stepIndex,
-                        guidance.iconType, guidance.stepRemainMeters.toFloat(), now, guidance.standstill)
+                    ?: maneuverZoom.update(guidance.speedKmh.toFloat(), now, guidance.standstill)
                 val options = view.viewOptions
                 options.setAutoLockCar(true)
                 options.setZoom(zoom)
@@ -2217,8 +2215,7 @@ class CarMapPresentation(
             syncSdkCamera()
             sdkFollowHealthProbe(now)
             val guidance = NaviSession.state.value
-            val zoom = maneuverZoom.update(speedKmh, guidance.stepIndex, guidance.iconType,
-                guidance.stepRemainMeters.toFloat(), now, stopped = guidance.standstill)
+            val zoom = maneuverZoom.update(speedKmh, now, stopped = guidance.standstill)
             val cameraModeSettled = now - sdkCameraModeChangedAtMs >= SDK_CAMERA_SETTLE_MS
             if (sdkCameraMode != null &&
                 CarMapControl.cameraMode.value != CarMapControl.CameraMode.OVERVIEW &&
