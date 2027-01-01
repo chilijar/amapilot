@@ -1,5 +1,22 @@
 # 更新日志
 
+## [0.31.7] - 2027-01-01
+
+### Changed
+
+- Keep city navigation zoom stable through slowing, stops, and junctions, with confirmed speed-band changes limited to one level at a time.
+- Apply fractional zoom transitions on the phone and Android Auto center display, returning camera control to SDK follow after each transition.
+- Align phone navigation camera protection with Android Auto, including the 30-second gesture idle window, first-click recentering, and overview and step-preview protection.
+- Reduce the width of the large on-map maneuver arrow.
+
+### Fixed
+
+- Preserve the rendered vehicle anchor during zoom transitions and defer transitions when the session position disagrees with the SDK camera.
+- Keep SDK map style and base-map day/night settings synchronized across the phone, center display, and instrument cluster.
+- Restore night map rendering after phone camera mode changes and SDK camera-lock recovery.
+
+Pending real-device validation: zoom handoff smoothness and heading changes during turns. Instrument-cluster night rendering has not received a visual regression check in this release.
+
 ## [0.31.6] - 2027-01-01
 
 ### Fixed
