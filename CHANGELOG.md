@@ -1,5 +1,20 @@
 # 更新日志
 
+## [0.31.9] - 2027-01-02
+
+### Changed
+
+- Share the linear speed-based AutoZoom target between phone and Android Auto center-display navigation, replacing the previous maneuver zoom controller.
+- Recalibrate the base zoom curve from 19.1 at 10 km/h to 14.5 at 110 km/h, with a decrease of 0.23 per 5 km/h. The SDK camera-lock API applies rounded integer zoom levels.
+- Add fixed-density SDK map elements and app-rendered navigation labels and route traffic lights.
+
+### Fixed
+
+- Preserve the current camera zoom while stopped and recenter on the current position when handing navigation over to cruise mode.
+- Project traffic lights onto route geometry and filter lights more than 35 meters away from the route.
+
+Validation: Debug build and unit tests passed. Landscape DHU testing confirmed reversible day/night switching and approximately two minutes of night driving at 45 km/h, including north-up, overview, and return-to-follow camera modes. Real-car zoom smoothness and portrait and instrument-cluster night rendering remain pending validation.
+
 ## [0.31.8] - 2027-01-01
 
 ### Fixed
