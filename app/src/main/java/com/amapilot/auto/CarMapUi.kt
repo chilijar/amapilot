@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amapilot.R
 import com.amapilot.navigation.CruiseState
+import com.amap.api.maps.model.LatLng
 import com.amapilot.navigation.IndoorFixSession
 import com.amapilot.navigation.NaviSession
 import com.amapilot.navigation.NaviState
@@ -168,6 +171,11 @@ fun CarMapOverlay(
     val searchStatus by CarMapControl.searchStatus.collectAsState()
     val routeSelectStatus by CarMapControl.routeSelectStatus.collectAsState()
     val indoorFix by IndoorFixSession.fix.collectAsState()
+    val cameraTick by CarMapControl.cameraTick.collectAsState()
+    val trafficLights by NaviSession.trafficLightPoints.collectAsState()
+    val routeSteps by NaviSession.routeSteps.collectAsState()
+    val naviLocation by NaviSession.location.collectAsState()
+    val routePoints by NaviSession.routePoints.collectAsState()
     // 退场动画快照：exit 期间 navi/cruise 已 null，!! 会 NPE；留住最后非空值
     var lastNavi by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(navi)
@@ -234,7 +242,21 @@ fun CarMapOverlay(
             }
         }
 
-        // ── 搜索入口 = 宿主 rail 搜索 chip（旋钮/触摸共通道）；此处只留状态 pill ──
+        if (navi != null && routeSel == null) {
+            // Read the camera tick so every camera movement reprojects the fixed-size layer.
+            cameraTick
+            FixedNavigationMapElements(
+                state = navi,
+                routeSteps = routeSteps,
+                trafficLights = trafficLights,
+                routePoints = routePoints,
+                currentLocation = naviLocation?.coord?.let { LatLng(it.latitude, it.longitude) },
+                project = CarMapControl.routeProjection(),
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // ── 搜索入口 = 宿主 rail 搜索 chip（旋钮/触摸共通道）；只留状态 pill ──
 
         // ── 搜索状态 pill（算路中…/搜索中…/重新算路中… 反馈；顶部水平居中） ──
         val pillText = searchStatus ?: routeSelectStatus
@@ -365,6 +387,196 @@ fun CarMapOverlay(
         // 选路面板已迁宿主 MWCT 侧栏 ListTemplate（旋钮可焦、触摸可点；自绘表面
         // 进不了宿主焦点系统）
     }
+}
+
+@Composable
+private fun FixedNavigationMapElements(
+    state: NaviState,
+    routeSteps: List<NaviSession.RouteStep>,
+    trafficLights: List<LatLng>,
+    routePoints: List<LatLng>?,
+    currentLocation: LatLng?,
+    project: ((LatLng) -> androidx.compose.ui.geometry.Offset?)?,
+    modifier: Modifier,
+) {
+    if (project == null) return
+
+    val route = routePoints.orEmpty()
+    val currentIndex = currentLocation?.let { nearestRoutePointIndex(route, it) } ?: 0
+    val currentRoad = state.currentRoad.trim()
+    val upcomingRoadLabels = buildList {
+        var previousRoad = currentRoad
+        routeSteps.drop((state.stepIndex + 1).coerceAtMost(routeSteps.size)).forEach { step ->
+            val road = step.roadName.trim()
+            if (road.isNotEmpty() && road != previousRoad && step.labelLat != 0.0 && step.labelLng != 0.0) {
+                add(road to LatLng(step.labelLat, step.labelLng))
+                previousRoad = road
+            }
+        }
+        val nextRoad = state.nextRoad.trim()
+        if (nextRoad.isNotEmpty() && nextRoad != currentRoad && none { it.first == nextRoad }) {
+            routeSteps.getOrNull(state.stepIndex + 1)?.let { step ->
+                if (step.labelLat != 0.0 && step.labelLng != 0.0) {
+                    add(nextRoad to LatLng(step.labelLat, step.labelLng))
+                }
+            }
+        }
+    }
+    val palette = carPalette()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+
+    Canvas(modifier) {
+        drawIntoCanvas { canvas ->
+        val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            // Match the SDK road-label treatment: dark gray glyphs with a light
+            // outline that stays readable over roads and building fills.
+            color = android.graphics.Color.rgb(92, 101, 112)
+            textSize = with(density) { 14.dp.toPx() }
+            typeface = android.graphics.Typeface.DEFAULT
+            style = android.graphics.Paint.Style.FILL
+        }
+        val labelOutlinePaint = android.graphics.Paint(labelPaint).apply {
+            color = android.graphics.Color.argb(235, 255, 255, 255)
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = with(density) { 3.dp.toPx() }
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        val lightHousingPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(220, 35, 35, 35)
+            style = android.graphics.Paint.Style.FILL
+        }
+        val lightColors = intArrayOf(
+            android.graphics.Color.rgb(220, 65, 65),
+            android.graphics.Color.rgb(220, 175, 55),
+            android.graphics.Color.rgb(70, 190, 105),
+        )
+
+        fun drawRoadLabel(name: String, point: LatLng, baselineOffset: Float) {
+            if (name.isBlank() || route.isEmpty()) return
+            val routeIndex = nearestRoutePointIndex(route, point)
+            val offset = project(route[routeIndex]) ?: return
+            if (offset.x !in 0f..size.width || offset.y !in 0f..size.height) return
+            val angle = routeBearingOnScreen(route, routeIndex, project)
+            val readableAngle = if (angle > 90f || angle < -90f) angle + 180f else angle
+            val nativeCanvas = canvas.nativeCanvas
+            nativeCanvas.save()
+            nativeCanvas.rotate(readableAngle, offset.x, offset.y)
+            val x = offset.x + with(density) { 12.dp.toPx() }
+            val y = offset.y + with(density) { baselineOffset.dp.toPx() }
+            nativeCanvas.drawText(name, x, y, labelOutlinePaint)
+            nativeCanvas.drawText(name, x, y, labelPaint)
+            nativeCanvas.restore()
+        }
+
+        // The app-owned route labels can replace SDK route text when an exported
+        // custom map style hides base-map labels. They use route step coordinates
+        // and remain fixed-size in screen space.
+        if (currentLocation != null && currentRoad.isNotEmpty()) {
+            drawRoadLabel(currentRoad, currentLocation, -18f)
+        }
+        upcomingRoadLabels.forEach { (name, point) ->
+            drawRoadLabel(name, point, -18f)
+        }
+
+        val maxLightDistanceMeters = 900.0
+        trafficLights.forEach { point ->
+            val lightIndex = nearestRoutePointIndex(route, point)
+            if (route.isNotEmpty() && lightIndex < currentIndex) return@forEach
+            if (route.isNotEmpty() && routeDistanceMeters(route, currentIndex, lightIndex) > maxLightDistanceMeters) {
+                return@forEach
+            }
+            val routePoint = route.getOrNull(lightIndex) ?: return@forEach
+            // SDK lightList coordinates can be several meters off the route centerline.
+            // Draw the indicator on the route point after rejecting clearly unrelated points.
+            if (distanceMeters(point, routePoint) > 35.0) return@forEach
+            val offset = project(routePoint) ?: return@forEach
+            val horizontalPadding = with(density) { 24.dp.toPx() }
+            val verticalPadding = with(density) { 12.dp.toPx() }
+            if (offset.x !in -horizontalPadding..size.width + horizontalPadding ||
+                offset.y !in -verticalPadding..size.height + verticalPadding
+            ) return@forEach
+
+            canvas.nativeCanvas.drawRoundRect(
+                offset.x - with(density) { 18.dp.toPx() },
+                offset.y - with(density) { 6.dp.toPx() },
+                offset.x + with(density) { 18.dp.toPx() },
+                offset.y + with(density) { 6.dp.toPx() },
+                with(density) { 6.dp.toPx() },
+                with(density) { 6.dp.toPx() },
+                lightHousingPaint
+            )
+            lightColors.forEachIndexed { index, color ->
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = color
+                    alpha = 210
+                }
+                val lightSpacing = with(density) { 10.dp.toPx() }
+                canvas.nativeCanvas.drawCircle(
+                    offset.x - lightSpacing + index * lightSpacing,
+                    offset.y,
+                    with(density) { 3.5.dp.toPx() },
+                    paint,
+                )
+            }
+        }
+        }
+    }
+}
+
+private fun routeBearingOnScreen(
+    route: List<LatLng>,
+    index: Int,
+    project: (LatLng) -> androidx.compose.ui.geometry.Offset?,
+): Float {
+    if (route.size < 2) return 0f
+    val fromIndex = (index - 1).coerceAtLeast(0)
+    val toIndex = (index + 1).coerceAtMost(route.lastIndex)
+    val from = project(route[fromIndex]) ?: return 0f
+    val to = project(route[toIndex]) ?: return 0f
+    return Math.toDegrees(kotlin.math.atan2((to.y - from.y).toDouble(), (to.x - from.x).toDouble())).toFloat()
+}
+
+private fun nearestRoutePointIndex(route: List<LatLng>, point: LatLng): Int {
+    if (route.isEmpty()) return 0
+    var bestIndex = 0
+    var bestDistance = Double.POSITIVE_INFINITY
+    route.forEachIndexed { index, candidate ->
+        val lat = candidate.latitude - point.latitude
+        val lng = (candidate.longitude - point.longitude) * kotlin.math.cos(Math.toRadians(point.latitude))
+        val distance = lat * lat + lng * lng
+        if (distance < bestDistance) {
+            bestDistance = distance
+            bestIndex = index
+        }
+    }
+    return bestIndex
+}
+
+private fun distanceMeters(a: LatLng, b: LatLng): Double {
+    val lat = Math.toRadians(b.latitude - a.latitude)
+    val lng = Math.toRadians(b.longitude - a.longitude)
+    val h = kotlin.math.sin(lat / 2) * kotlin.math.sin(lat / 2) +
+        kotlin.math.cos(Math.toRadians(a.latitude)) *
+        kotlin.math.cos(Math.toRadians(b.latitude)) *
+        kotlin.math.sin(lng / 2) * kotlin.math.sin(lng / 2)
+    return 6_371_000.0 * 2.0 * kotlin.math.atan2(kotlin.math.sqrt(h), kotlin.math.sqrt(1.0 - h))
+}
+
+private fun routeDistanceMeters(route: List<LatLng>, fromIndex: Int, toIndex: Int): Double {
+    if (route.size < 2 || toIndex <= fromIndex) return 0.0
+    var distance = 0.0
+    for (index in fromIndex until toIndex.coerceAtMost(route.lastIndex)) {
+        val from = route[index]
+        val to = route[index + 1]
+        val lat = Math.toRadians(to.latitude - from.latitude)
+        val lng = Math.toRadians(to.longitude - from.longitude)
+        val a = kotlin.math.sin(lat / 2) * kotlin.math.sin(lat / 2) +
+            kotlin.math.cos(Math.toRadians(from.latitude)) *
+            kotlin.math.cos(Math.toRadians(to.latitude)) *
+            kotlin.math.sin(lng / 2) * kotlin.math.sin(lng / 2)
+        distance += 6_371_000.0 * 2.0 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1.0 - a))
+    }
+    return distance
 }
 
 /** 导航按钮行单钮（圆形底 + accent 图标，与卡片同风格、随昼夜）。 */

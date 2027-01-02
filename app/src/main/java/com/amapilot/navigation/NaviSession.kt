@@ -187,7 +187,9 @@ object NaviSession {
         val roadName: String,
         val lengthMeters: Int,
         val lat: Double,
-        val lng: Double
+        val lng: Double,
+        val labelLat: Double = lat,
+        val labelLng: Double = lng,
     )
 
     private val _routeSteps = MutableStateFlow<List<RouteStep>>(emptyList())
@@ -198,13 +200,17 @@ object NaviSession {
         val path = _selectedPathId.value?.let { n.naviPaths[it] }
             ?: n.naviPaths.values.firstOrNull()
         _routeSteps.value = path?.steps?.map { s ->
-            val end = s.coords?.lastOrNull()
+            val coordinates = s.coords.orEmpty()
+            val end = coordinates.lastOrNull()
+            val labelPoint = coordinates.getOrNull(coordinates.size / 2) ?: end
             RouteStep(
                 iconType = s.iconType,
                 roadName = s.links?.firstOrNull()?.roadName.orEmpty(),
                 lengthMeters = s.length,
                 lat = end?.latitude ?: 0.0,
-                lng = end?.longitude ?: 0.0
+                lng = end?.longitude ?: 0.0,
+                labelLat = labelPoint?.latitude ?: 0.0,
+                labelLng = labelPoint?.longitude ?: 0.0,
             )
         }.orEmpty()
     }
@@ -351,6 +357,10 @@ object NaviSession {
     private val _routePoints = MutableStateFlow<List<LatLng>?>(null)
     val routePoints: StateFlow<List<LatLng>?> = _routePoints
 
+    private val _trafficLightPoints = MutableStateFlow<List<LatLng>>(emptyList())
+    /** Current route traffic-light coordinates for the fixed-size navigation overlay. */
+    val trafficLightPoints: StateFlow<List<LatLng>> = _trafficLightPoints
+
     /** 当前选中路线分段路况（linkIndex = link 索引起点，status 0-4）：车机路况配色用。 */
     private val _routeTraffic = MutableStateFlow<List<com.amap.api.navi.model.AMapTrafficStatus>>(emptyList())
     val routeTraffic: StateFlow<List<com.amap.api.navi.model.AMapTrafficStatus>> = _routeTraffic
@@ -409,6 +419,9 @@ object NaviSession {
         _routeTraffic.value = runCatching {
             paths[id]?.trafficStatuses.orEmpty()
         }.getOrDefault(emptyList())
+        _trafficLightPoints.value = paths[id]?.lightList.orEmpty().map {
+            LatLng(it.latitude, it.longitude)
+        }
         // 诊断：机动点/红绿灯/link 结构（停止线位置判定；判读用 scripts 比对
         // step 终点与红绿灯的沿线间距）
         runCatching {
@@ -836,6 +849,7 @@ object NaviSession {
         // routePoints 置 null 驱动车机 Presentation 重绘，清除常驻地图上的路线残留
         _routePoints.value = null
         _routeTraffic.value = emptyList()
+        _trafficLightPoints.value = emptyList()
         _routeLinkStarts.value = IntArray(0)
         stepLeads = IntArray(0)
         _routePaths.value = emptyMap()

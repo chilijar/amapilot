@@ -19,6 +19,8 @@ import com.amap.api.navi.model.RouteOverlayOptions
 import com.amap.api.maps.model.LatLng
 import com.amapilot.auto.CarMapControl
 import com.amapilot.settings.Prefs
+import com.amapilot.navigation.sdk.disableSdkNavigationLabels
+import com.amapilot.navigation.sdk.disableSdkTrafficLights
 
 /** Owns the phone navigation map renderer while NaviSession remains the navigation authority. */
 internal class PhoneSdkNaviView(
@@ -57,6 +59,8 @@ internal class PhoneSdkNaviView(
         applyTransparentSystemBars(activity)
         // 锁车 zoom 与种子一致：引擎首定位锁车时相机只做微调，不再全幅缩放跳变
         runCatching { view.setLockZoom(seedZoom) }
+        // Apply the fixed map-element density as early as the SDK exposes its map.
+        runCatching { view.map?.setCustomScreenDensity(fixedSdkMapDensity(context)) }
         // 引擎未就绪时的种子（可能被排队、也可能被内部初始化覆盖，onMapLoaded 再种一次）
         seedCamera()
         view.setOnCameraChangeListener(object : com.amap.api.maps.AMap.OnCameraChangeListener {
@@ -71,7 +75,13 @@ internal class PhoneSdkNaviView(
         view.setOnMapLoadedListener {
             android.util.Log.i("PhoneSdkNaviView", "AMapNaviView map loaded")
             view.map.showIndoorMap(true)
+            // The app-owned overlay supplies fixed-size road labels and route lights.
+            view.map.disableSdkNavigationLabels()
+            view.disableSdkTrafficLights()
             seedCamera()
+            // Camera zoom scales the road network. Keep labels, traffic lights,
+            // and POI markers at a fixed screen size for the navigation session.
+            view.map.setCustomScreenDensity(fixedSdkMapDensity(context))
             setNightMode(night)
             onMapReady()
         }

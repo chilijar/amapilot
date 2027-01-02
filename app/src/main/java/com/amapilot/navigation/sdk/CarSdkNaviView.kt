@@ -7,9 +7,14 @@ import com.amap.api.navi.AMapNaviView
 import com.amap.api.navi.AMapNaviViewOptions
 import com.amap.api.navi.model.RouteOverlayOptions
 import com.amapilot.settings.Prefs
+import com.amapilot.navigation.sdk.disableSdkTrafficLights
 
 /** Creates the car renderer. Route calculation and navigation remain owned by NaviSession. */
-internal fun createCarSdkNaviView(context: Context, cluster: Boolean = false): AMapNaviView {
+internal fun createCarSdkNaviView(
+    context: Context,
+    cluster: Boolean = false,
+    transparentRouteOverlay: Boolean = false,
+): AMapNaviView {
     val transparent = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
     val passed = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
         eraseColor(Color.rgb(0x9F, 0xB3, 0xC4))
@@ -19,6 +24,14 @@ internal fun createCarSdkNaviView(context: Context, cluster: Boolean = false): A
     val options = AMapNaviViewOptions().apply {
         setMapStyle(if (com.amapilot.auto.CarMapControl.resolveNight(context))
             com.amap.api.navi.enums.MapStyle.NIGHT else com.amap.api.navi.enums.MapStyle.DAY, "")
+        if (transparentRouteOverlay) {
+            setAutoLockCar(false)
+            setNaviArrowVisible(false)
+            setCameraBubbleShow(false)
+            setShowCameraDistance(false)
+            setTrafficBarEnabled(false)
+            setLaneInfoShow(false)
+        }
         setLayoutVisible(false)
         setCarBitmap(car)
         setFourCornersBitmap(transparent)
@@ -48,5 +61,8 @@ internal fun createCarSdkNaviView(context: Context, cluster: Boolean = false): A
             setArrowColor(Color.WHITE)
         })
     }
-    return AMapNaviView(context, options)
+    return AMapNaviView(context, options).also { view ->
+        if (transparentRouteOverlay) view.setBackgroundColor(Color.TRANSPARENT)
+        view.disableSdkTrafficLights()
+    }
 }

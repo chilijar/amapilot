@@ -1,13 +1,12 @@
 package com.amapilot.navigation
 
 import kotlin.math.abs
-import kotlin.math.log
 import kotlin.math.max
 
 /**
  * 导航跟随态自适应 zoom（手机 TBT / 车机 CarMapDisplay 单一来源）：
- * - **基础项（速度，连续）**：`MAX − 1.2·log₂(max(v,8)/10)`，夹在 [MIN, MAX]；
- *   低速放大看细节、高速缩小看前路。
+ * - **基础项（速度，连续线性）**：速度每增加 5km/h，zoom 按固定幅度变化，
+ *   从低速细节视野连续过渡到高速端视野。
  * - **高速下探项（档位，2026-12 二次定稿）**：连续渐变在速度噪声/边界波动下蠕动
  *  不平滑（真车反馈），改为 **档位 + 稳定确认（dwell）**——速度须在新档区间稳定
  *  维持数秒才切换（[GearBox]），切换后由调用方平滑过渡。旧连续版 90km/h 以下
@@ -20,11 +19,20 @@ import kotlin.math.max
  * - 巡航/无机动传 `Float.MAX_VALUE` → 纯速度曲线（基础 + 档位下探）。
  */
 object AutoZoom {
-    /** 高速下限（再快不再缩）。 */
-    const val MIN = 12f
+    /** 高速端下限（再快不再缩）。 */
+    const val MIN = 14.5f
 
-    /** 常规上限（低速/静止的目标档）。 */
-    const val MAX = 18.5f
+    /** 常规上限（低速目标档）。 */
+    const val MAX = 19.1f
+
+    /** 线性缩放的低速起点。低于此速度保持最大基础 zoom。 */
+    const val LINEAR_LOW_SPEED_KMH = 10f
+
+    /** 线性缩放的高速端速度。110km/h 后保持高速端视野。 */
+    const val LINEAR_HIGH_SPEED_KMH = 110f
+
+    /** 线性缩放的速度校准步长。 */
+    const val LINEAR_SPEED_STEP_KMH = 5f
 
     /** 机动细节档上限（临近机动最多拉到此级，恒高于 [MAX] 半级余量）。 */
     const val MANEUVER_MAX = 19.1f
@@ -43,7 +51,7 @@ object AutoZoom {
 
     /** 每 tick 向目标的逼近步长（防跳变）。档位切换动画（跨档最多 1.5 级）
      *  约 5s 完成——车锚点恒定（[AHEAD_FRAC]），档位切换只有 zoom 一个动件。 */
-    const val STEP = 0.3f
+    const val STEP = 0.16f
 
     /** 目标与当前差超此值直接吸附（远目标不慢慢爬）。 */
     const val SNAP_DIFF = 3f
@@ -54,11 +62,11 @@ object AutoZoom {
     // ── 高速视野档位（2026-12 用户定稿：60~120 连续渐变 → 稳定确认后分档切换） ──
 
     /** 档位速度上界（km/h，含）：档 0 = <60（城市）；档 1 = 60~80（快速路）；
-     *  档 2 = 80~100；档 3 = ≥100（高速巡航）。 */
-    val GEAR_SPEED_BOUNDS = listOf(60f, 80f, 100f)
+     *  档 2 = 80~110；档 3 = >110（高速巡航）。 */
+    val GEAR_SPEED_BOUNDS = listOf(60f, 80f, 110f)
 
     /** 各档高速下探量（zoom 级）：档 0/1 不下探（= 旧曲线低速行为），档 3 满格。 */
-    val GEAR_DIVE = listOf(0f, 0f, 0.7f, 1.5f)
+    val GEAR_DIVE = listOf(0f, 0f, 0f, 0.7f)
 
     /** 升档确认时长：速度稳定在新档区间该时长才切换（提前量方向，快确认）。 */
     const val GEAR_UP_DWELL_MS = 5_000L
@@ -66,7 +74,7 @@ object AutoZoom {
     /** 降档确认时长：更长 = 边界防抖 + 出高速减速时看远无害（视野晚收）。 */
     const val GEAR_DOWN_DWELL_MS = 8_000L
 
-    /** 速度 → 档位（纯查表，无状态）。边界值属于较低档（60 = 档 0 顶）。 */
+    /** 速度 → 档位（纯查表，无状态）。边界值属于较低档（110 = 档 2 顶）。 */
     fun gearForSpeed(speedKmh: Float): Int {
         var g = 0
         while (g < GEAR_SPEED_BOUNDS.size && speedKmh > GEAR_SPEED_BOUNDS[g]) g++
@@ -77,7 +85,7 @@ object AutoZoom {
     fun maneuverStartM(speedKmh: Float): Float =
         max(MANEUVER_START_M, speedKmh / 3.6f * MANEUVER_LEAD_S)
 
-    /** 目标 zoom：速度基础项 − 档位下探 + 机动拉近分带，夹 [MIN, MANEUVER_MAX]。
+    /** 目标 zoom：速度线性项 − 档位下探 + 机动拉近分带，夹 [MIN, MANEUVER_MAX]。
      *  [highwayDive] 由调用方从 [GearBox] 当前档查 [GEAR_DIVE] 传入（显式必传：
      *  防漏传静默回退连续语义）。[maneuverRemainMeters] 为 [Float.MAX_VALUE]
      *  （巡航/无机动）= 纯速度曲线。 */
@@ -86,9 +94,15 @@ object AutoZoom {
         maneuverRemainMeters: Float,
         highwayDive: Float,
     ): Float {
-        val v = speedKmh.coerceAtLeast(8f)
-        // 基础项先夹 [MIN, MAX]：v<10 的对数外插会超出 MAX，机动项叠加后才能到 MANEUVER_MAX
-        val base = (MAX - 1.2f * log(v / 10f, 2f)).coerceIn(MIN, MAX)
+        val v = speedKmh.coerceAtLeast(0f)
+        // 10~110km/h 每跨一个 5km/h 校准步长，线性减少固定 zoom。
+        // 低于 10km/h 保持低速基础视野，超过 110km/h 保持高速端视野。
+        val linearSpeed = (v - LINEAR_LOW_SPEED_KMH)
+            .coerceIn(0f, LINEAR_HIGH_SPEED_KMH - LINEAR_LOW_SPEED_KMH)
+        val linearSteps = linearSpeed / LINEAR_SPEED_STEP_KMH
+        val zoomDropPerStep = (MAX - MIN) /
+            ((LINEAR_HIGH_SPEED_KMH - LINEAR_LOW_SPEED_KMH) / LINEAR_SPEED_STEP_KMH)
+        val base = (MAX - linearSteps * zoomDropPerStep).coerceIn(MIN, MAX)
         val startM = maneuverStartM(speedKmh)
         val inWindow = maneuverRemainMeters.isFinite() &&
             maneuverRemainMeters < startM

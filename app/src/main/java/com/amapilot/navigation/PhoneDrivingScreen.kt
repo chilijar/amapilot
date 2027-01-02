@@ -1,5 +1,7 @@
 package com.amapilot.navigation
 
+import kotlin.math.roundToInt
+
 import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -742,9 +744,7 @@ private fun PhoneSdkNavigationScreen(
     // SDK 视图引擎 warm-up 遮罩：新 GL 表面冷启为黑屏、引擎默认相机不在车位，
     // 就绪（onMapLoaded + 相机种子落位）后淡出——进场只剩一次「预览→跟随」切换
     var mapReady by remember { mutableStateOf(false) }
-    // 手机与车机同源的稳定速度档锁相 zoom
-    val maneuverZoom = remember { ManeuverZoom() }
-    var appliedZoom by remember { mutableStateOf<Int?>(null) }
+    var appliedZoom by remember { mutableStateOf<Float?>(null) }
     var userCameraPaused by remember { mutableStateOf(false) }
     var mapTouchActive by remember { mutableStateOf(false) }
     var lastGestureMs by remember { mutableStateOf(0L) }
@@ -781,17 +781,17 @@ private fun PhoneSdkNavigationScreen(
             val seed = NaviSession.location.value?.coord?.let { LatLng(it.latitude, it.longitude) }
                 ?: com.amapilot.map.SystemLocations.lastKnownGcj(activity)
             val entry = NaviSession.state.value
-            val entryZoom = maneuverZoom.update(
-                entry.speedKmh.toFloat(), entry.stepIndex, entry.iconType,
-                entry.stepRemainMeters.toFloat(), android.os.SystemClock.elapsedRealtime(),
-                entry.standstill
+            val entryZoom = AutoZoom.target(
+                entry.speedKmh.toFloat(),
+                entry.maneuverRemainMeters().toFloat(),
+                AutoZoom.GEAR_DIVE[AutoZoom.gearForSpeed(entry.speedKmh.toFloat())],
             )
             appliedZoom = entryZoom
             val created = PhoneSdkNaviView(
                 context = activity,
                 parent = host,
                 seedPosition = seed,
-                seedZoom = entryZoom,
+                seedZoom = entryZoom.roundToInt(),
                 initialNight = isNight,
                 onMapReady = { mapReady = true },
                 onUserGesture = { touching ->
@@ -860,14 +860,15 @@ private fun PhoneSdkNavigationScreen(
     LaunchedEffect(viewHost, mapReady, cameraMode, preview, userCameraPaused) {
         val host = viewHost ?: return@LaunchedEffect
         val settleUntil = android.os.SystemClock.elapsedRealtime() + SDK_CAMERA_SETTLE_MS
-        var pendingZoom: Int? = null
+        var pendingZoom: Float? = null
         var pendingSinceMs = 0L
         while (true) {
             val now = android.os.SystemClock.elapsedRealtime()
             val state = NaviSession.state.value
-            val zoom = maneuverZoom.update(
-                state.speedKmh.toFloat(), state.stepIndex, state.iconType,
-                state.stepRemainMeters.toFloat(), now, state.standstill
+            val zoom = AutoZoom.target(
+                state.speedKmh.toFloat(),
+                state.maneuverRemainMeters().toFloat(),
+                AutoZoom.GEAR_DIVE[AutoZoom.gearForSpeed(state.speedKmh.toFloat())],
             )
             if (mapReady && host.resumed && cameraMode != PhoneCameraMode.OVERVIEW &&
                 preview == null && !userCameraPaused && now >= settleUntil
@@ -877,8 +878,10 @@ private fun PhoneSdkNavigationScreen(
                     pendingSinceMs = now
                 }
                 if (zoom != appliedZoom && now - pendingSinceMs >= SDK_ZOOM_TARGET_DWELL_MS) {
-                    host.setZoom(zoom)
+                    val sdkZoom = zoom.roundToInt().coerceIn(3, 20)
+                    host.setZoom(sdkZoom)
                     appliedZoom = zoom
+                    android.util.Log.i("PhoneNavScreen", "auto zoom target=$zoom sdk=$sdkZoom speed=${state.speedKmh} stable=true")
                 }
             } else {
                 pendingZoom = null

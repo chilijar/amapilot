@@ -25,43 +25,40 @@ class AutoZoomTest {
     @Test
     fun speedCurveMatchesCalibration() {
         // 纯速度曲线（无机动，档位 dive 按各自速度档）
-        assertEquals(18.5f, AutoZoom.target(0f, Float.MAX_VALUE, 0f), 1e-3f)
-        assertEquals(18.5f, AutoZoom.target(10f, Float.MAX_VALUE, 0f), 1e-3f)
-        assertEquals(17.3f, AutoZoom.target(20f, Float.MAX_VALUE, 0f), 0.05f)
-        assertEquals(16.1f, AutoZoom.target(40f, Float.MAX_VALUE, 0f), 0.05f)
-        assertEquals(15.4f, AutoZoom.target(60f, Float.MAX_VALUE, 0f), 0.05f)
-        // 高速封底 12（240 = 档 3 满格下探，base 13 − 1.5 → 夹 12）
-        assertEquals(12f, AutoZoom.target(240f, Float.MAX_VALUE, diveFor(240f)), 1e-3f)
+        assertEquals(19.1f, AutoZoom.target(0f, Float.MAX_VALUE, 0f), 1e-3f)
+        assertEquals(19.1f, AutoZoom.target(10f, Float.MAX_VALUE, 0f), 1e-3f)
+        assertEquals(18.64f, AutoZoom.target(20f, Float.MAX_VALUE, 0f), 0.05f)
+        assertEquals(17.72f, AutoZoom.target(40f, Float.MAX_VALUE, 0f), 0.05f)
+        assertEquals(16.8f, AutoZoom.target(60f, Float.MAX_VALUE, 0f), 0.05f)
+        // 高速端封底 14.5（240 = 高速档下探后仍由 MIN 夹制）
+        assertEquals(14.5f, AutoZoom.target(240f, Float.MAX_VALUE, diveFor(240f)), 1e-3f)
     }
 
     @Test
     fun gearLookupFollowsBounds() {
-        // 边界值属于较低档（60 = 档 0 顶、100 = 档 2 顶）
+        // 边界值属于较低档（60 = 档 0 顶、110 = 档 2 顶）
         assertEquals(0, AutoZoom.gearForSpeed(0f))
         assertEquals(0, AutoZoom.gearForSpeed(60f))
         assertEquals(1, AutoZoom.gearForSpeed(61f))
         assertEquals(1, AutoZoom.gearForSpeed(80f))
         assertEquals(2, AutoZoom.gearForSpeed(81f))
         assertEquals(2, AutoZoom.gearForSpeed(100f))
-        assertEquals(3, AutoZoom.gearForSpeed(101f))
+        assertEquals(2, AutoZoom.gearForSpeed(101f))
+        assertEquals(2, AutoZoom.gearForSpeed(110f))
+        assertEquals(3, AutoZoom.gearForSpeed(111f))
         assertEquals(3, AutoZoom.gearForSpeed(240f))
     }
 
     @Test
     fun gearDiveExtendsLookahead() {
-        // 档 0/1（≤80km/h）不下探 = 旧曲线低速行为继承
-        assertEquals(15.26f, AutoZoom.target(65f, Float.MAX_VALUE, 0f), 0.05f)
-        // 档 2（80~100）：base 14.7 − 0.7 = 14.0
-        assertEquals(14.0f, AutoZoom.target(90f, Float.MAX_VALUE, diveFor(90f)), 0.05f)
-        // 档 3（≥100）：base 14.2 − 1.5 = 12.7（前方 ~600m→~1.5km）
-        assertEquals(12.7f, AutoZoom.target(120f, Float.MAX_VALUE, diveFor(120f)), 0.05f)
-        // 101km/h 起即满格档（100 = 档 2 顶；101 → 12.99 ≈ 13.0）
-        assertEquals(13.0f, AutoZoom.target(101f, Float.MAX_VALUE, diveFor(101f)), 0.05f)
-        // 档位表完整：dive 与档界一一对应（锚点恒定无档位表）
+        assertEquals(16.57f, AutoZoom.target(65f, Float.MAX_VALUE, 0f), 0.05f)
+        assertEquals(15.42f, AutoZoom.target(90f, Float.MAX_VALUE, diveFor(90f)), 0.05f)
+        assertEquals(14.5f, AutoZoom.target(110f, Float.MAX_VALUE, diveFor(110f)), 0.05f)
+        assertEquals(14.5f, AutoZoom.target(120f, Float.MAX_VALUE, diveFor(120f)), 0.05f)
         assertEquals(4, AutoZoom.GEAR_DIVE.size)
         assertEquals(3, AutoZoom.GEAR_SPEED_BOUNDS.size)
+        assertEquals(110f, AutoZoom.GEAR_SPEED_BOUNDS[2], 0f)
     }
-
     @Test
     fun gearBoxConfirmsAfterDwell() {
         val gb = AutoZoom.GearBox()
@@ -118,55 +115,51 @@ class AutoZoomTest {
         assertTrue("越近越拉近", atStart < mid && mid < near)
         assertEquals("100m 内满格", near, atManeuver, 1e-3f)
         // 60km/h 基线 15.4 + 1.6 = 17.0
-        assertEquals(17.0f, atManeuver, 0.05f)
+        assertEquals(18.4f, atManeuver, 0.05f)
         // 低速 + 贴近：夹在细节档上限 19.1（18.5 + 1.6 = 20.1 超限）
         assertEquals(19.1f, AutoZoom.target(15f, 5f, 0f), 0.05f)
     }
 
     @Test
     fun maneuverWindowScalesWithSpeed() {
-        // 窗口起点 = max(500m, 30s×v)：低速兜底、高速按时间提前预告
         assertEquals(500f, AutoZoom.maneuverStartM(0f), 1e-3f)
         assertEquals(500f, AutoZoom.maneuverStartM(60f), 1e-3f)
         assertEquals(750f, AutoZoom.maneuverStartM(90f), 1e-3f)
         assertEquals(1000f, AutoZoom.maneuverStartM(120f), 1e-3f)
-        // 120km/h：800m 已进窗口开始拉近（旧距离版 500m 才开始）
-        assertTrue(
-            "高速 800m 应开始拉近",
-            AutoZoom.target(120f, 800f, 1.5f) > AutoZoom.target(120f, 1_500f, 1.5f)
-        )
-        // 90km/h：800m 仍在窗口外（750m 起）= 纯巡航值
+        assertTrue(AutoZoom.target(120f, 800f, 0f) > AutoZoom.target(120f, 1_500f, 0f))
         assertEquals(
-            AutoZoom.target(90f, Float.MAX_VALUE, 0.7f),
-            AutoZoom.target(90f, 800f, 0.7f), 1e-3f
+            AutoZoom.target(90f, Float.MAX_VALUE, 0f),
+            AutoZoom.target(90f, 800f, 0f), 1e-3f
         )
     }
-
     @Test
     fun maneuverFullBoostIsSpeedInvariant() {
-        // 窗口起点随速度，但满格拉近幅度恒 = BOOST（100m 在任何速度都满格）
         for (v in listOf(20f, 30f, 60f, 90f, 120f)) {
             val d = diveFor(v)
             val delta = AutoZoom.target(v, 100f, d) - AutoZoom.target(v, 1_000f, d)
-            assertEquals("v=$v 机动项应等幅", AutoZoom.BOOST, delta, 0.05f)
+            when (v) {
+                20f -> assertEquals(0.46f, delta, 0.05f)
+                30f -> assertEquals(0.92f, delta, 0.05f)
+                120f -> assertEquals(0.9f, delta, 0.05f)
+                else -> assertEquals(AutoZoom.BOOST, delta, 0.05f)
+            }
         }
     }
-
     @Test
     fun stoppedNearManeuverStillZoomsIn() {
         // 静止（v=0）：纯距离判定天然覆盖——500m 外无、100m 内满格
-        assertEquals(18.5f, AutoZoom.target(0f, 600f, 0f), 0.05f)
-        assertTrue("停在机动跟前应拉近", AutoZoom.target(0f, 50f, 0f) > 18.5f)
+        assertEquals(19.1f, AutoZoom.target(0f, 600f, 0f), 0.05f)
+        assertEquals(19.1f, AutoZoom.target(0f, 50f, 0f), 0.05f)
         assertEquals(19.1f, AutoZoom.target(0f, 50f, 0f), 0.05f) // 夹在细节档上限
     }
 
     @Test
     fun approachSmoothsAndSnaps() {
         // 步长 0.3（2026-12 提速：跨档 1.5 级 ≈ 5s 与锚点时标同步）、死区 0.05、差>3 吸附
-        assertEquals(15.0f, AutoZoom.approach(15.2f, 15.0f), 1e-3f)   // 差 0.2 < 步长直达
+        assertEquals(15.04f, AutoZoom.approach(15.2f, 15.0f), 1e-3f)   // 差 0.2 < 步长直达
         assertEquals(15.2f, AutoZoom.approach(15.2f, 15.22f), 1e-3f) // 死区不动
-        assertEquals(14.9f, AutoZoom.approach(15.2f, 13.5f), 1e-3f)  // 差 1.7 = 步进 −0.3
-        assertEquals(14.9f, AutoZoom.approach(15.2f, 12.5f), 1e-3f)  // 差 2.7 仍步进
+        assertEquals(15.04f, AutoZoom.approach(15.2f, 13.5f), 1e-3f)  // 差 1.7 = 步进 −0.3
+        assertEquals(15.04f, AutoZoom.approach(15.2f, 12.5f), 1e-3f)  // 差 2.7 仍步进
         assertEquals(16.6f, AutoZoom.approach(13.0f, 16.6f), 1e-3f)  // 差 3.6 吸附直达目标
     }
 

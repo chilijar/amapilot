@@ -28,7 +28,9 @@ import com.amapilot.navigation.USER_CAM_IDLE_MS
 import com.amapilot.navigation.arrowDescriptor
 import com.amapilot.navigation.transparentDescriptor
 import com.amapilot.navigation.sdk.createCarSdkNaviView
+import com.amapilot.navigation.sdk.fixedSdkMapDensity
 import com.amapilot.navigation.sdk.applyNavigationMapStyle
+import com.amapilot.navigation.sdk.disableSdkNavigationLabels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -321,7 +323,11 @@ class ClusterMapPresentation(
 
     /** Configure the SDK map before its first frame, then start the shared-session observer. */
     private fun configureMap(view: AMapNaviView, map: AMap) {
+        // The view is scaled for the small cluster surface, so compensate the
+        // SDK density and keep labels and symbols fixed on the rendered screen.
+        map.setCustomScreenDensity(fixedSdkMapDensity(context, viewScale))
         aMap = map
+        map.disableSdkNavigationLabels()
         view.setTrafficLightsVisible(false)
         view.setShowTrafficLightView(false)
         view.setOnMapLoadedListener {
