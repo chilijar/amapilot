@@ -65,11 +65,11 @@ internal class PhoneSdkNaviView(
         seedCamera()
         view.setOnCameraChangeListener(object : com.amap.api.maps.AMap.OnCameraChangeListener {
             override fun onCameraChange(position: com.amap.api.maps.model.CameraPosition?) {
-                view.applyNavigationMapStyle(night)
+                reapplyNavigationMapStyle()
             }
 
             override fun onCameraChangeFinish(position: com.amap.api.maps.model.CameraPosition?) {
-                view.applyNavigationMapStyle(night)
+                reapplyNavigationMapStyle()
             }
         })
         view.setOnMapLoadedListener {
@@ -83,6 +83,11 @@ internal class PhoneSdkNaviView(
             // and POI markers at a fixed screen size for the navigation session.
             view.map.setCustomScreenDensity(fixedSdkMapDensity(context))
             setNightMode(night)
+            reapplyNavigationMapStyle()
+            // AMapNaviView can restore its default day map after onMapLoaded. Reapply
+            // after the renderer's late initialization window as the car renderer does.
+            view.postDelayed({ reapplyNavigationMapStyle(reload = true) }, 250L)
+            view.postDelayed({ reapplyNavigationMapStyle(reload = true) }, 1_000L)
             onMapReady()
         }
         com.amapilot.auto.forceSurfaceBelow(view)
@@ -175,14 +180,32 @@ internal class PhoneSdkNaviView(
         }
         view.removeCallbacks(refreshMapStyle)
         view.post(refreshMapStyle)
+        // Camera-mode recovery can run after the map's late style initialization.
+        // Keep theme synchronization independent from the three-state button action.
+        view.postDelayed(refreshMapStyle, 250L)
+        view.postDelayed(refreshMapStyle, 1_000L)
     }
 
-    private val refreshMapStyle = Runnable { view.applyNavigationMapStyle(night, reload = true) }
+    private val refreshMapStyle = Runnable { reapplyNavigationMapStyle(reload = true) }
+
+    /** Reapplies both the SDK style option and the navigation map type after SDK redraws. */
+    private fun reapplyNavigationMapStyle(reload: Boolean = false) {
+        view.applyNavigationMapStyle(night, reload = reload)
+        view.map?.mapType = if (night) {
+            com.amap.api.maps.AMap.MAP_TYPE_NAVI_NIGHT
+        } else {
+            com.amap.api.maps.AMap.MAP_TYPE_NAVI
+        }
+        android.util.Log.i(
+            "PhoneSdkNaviView",
+            "navigation map style night=$night mapType=${view.map?.mapType}",
+        )
+    }
 
     /** Synchronizes the SDK's persistent style and the base map on theme changes. */
     fun setNightMode(value: Boolean) {
         night = value
-        view.applyNavigationMapStyle(value, reload = true)
+        reapplyNavigationMapStyle(reload = true)
     }
 
     /** Sets an SDK zoom level while preserving SDK ownership of navigation position updates. */

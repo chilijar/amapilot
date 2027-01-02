@@ -1,5 +1,14 @@
 # 更新日志
 
+## [0.31.10] - 2027-01-02
+
+### Fixed
+
+- Keep phone SDK navigation in the resolved night map style from the initial frame, without requiring a camera-mode button press.
+- Reapply phone SDK day/night map style after map loading, camera-mode recovery, and the renderer's delayed initialization window.
+
+Validation: Debug build and unit tests passed. Android emulator testing confirmed phone browsing and phone SDK navigation night mode from a cold start without pressing the three-state camera button.
+
 ## [0.31.9] - 2027-01-02
 
 ### Changed
